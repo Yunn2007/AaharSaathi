@@ -1,0 +1,17 @@
+<resources>
+    <color name="app_surface">#171F19</color>
+    <color name="app_panel">#202B23</color>
+    <color name="app_primary">#A0DBB9</color>
+    <color name="app_on_primary">#103B28</color>
+    <color name="app_primary_container">#284337</color>
+    <color name="app_ink">#EEF3E9</color>
+    <color name="app_secondary">#B9CBBE</color>
+    <color name="app_outline">#829789</color>
+    <color name="app_divider">#415247</color>
+    <color name="app_warning">#46351E</color>
+    <color name="app_on_warning">#F8DDAF</color>
+    <color name="app_ripple">#32A0DBB9</color>
+    <color name="app_on_primary_ripple">#38103B28</color>
+    <color name="app_legacy_navigation">#171F19</color>
+    <bool name="app_light_bars">false</bool>
+</resources>

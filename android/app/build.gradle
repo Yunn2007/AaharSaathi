@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+def apiBaseUrl = providers.gradleProperty('aaharApiBaseUrl')
+    .orElse('http://10.0.2.2:8000')
+    .get()
+    .trim()
+    .replaceAll('/+$', '')
+def apiUri = URI.create(apiBaseUrl)
+if (!(apiUri.scheme in ['http', 'https']) || !apiUri.host ||
+    apiUri.userInfo || apiUri.query || apiUri.fragment) {
+    throw new GradleException('aaharApiBaseUrl must be an HTTP(S) base URL without credentials, query, or fragment.')
+}
+
+android {
+    namespace 'org.aaharsaathi.android'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'org.aaharsaathi.android'
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+        buildConfigField 'String', 'API_BASE_URL', groovy.json.JsonOutput.toJson(apiBaseUrl)
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
