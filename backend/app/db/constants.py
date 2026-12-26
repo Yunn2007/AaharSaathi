@@ -28,6 +28,9 @@ VALID_ALLERGENS: frozenset[str] = frozenset(
     {"dairy", "peanuts", "tree_nuts", "gluten", "soy", "eggs", "fish", "sesame"}
 )
 
+# Stay safely under Vercel's 4.5 MB serverless request payload cap
+MAX_UPLOAD_BYTES: int = 4 * 1024 * 1024  # 4 MB
+
 LANG_SHORT_TO_BCP47: dict[str, str] = {
     "hi": "hi-IN",
     "en": "en-IN",

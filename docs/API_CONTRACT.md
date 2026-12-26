@@ -500,17 +500,21 @@ Matches `Egg Bhurji` (`0` missing) and `Masala Omelette` (`0` missing)!
 ## 7. Multimodal Discovery Wrappers (`DAY 2` — Teammate 2 + Teammate 1)
 
 ### `POST /api/v1/discover/dish` *(Mode A — Finished Dish Identification)*
-**Content-Type:** `multipart/form-data`  
+**Content-Type:** `multipart/form-data` *(requires `python-multipart` in `backend/requirements.txt`)*  
 **Form Fields:**
-- `image` *(optional file, JPEG/PNG/WebP, max 4 MB — compressed on Android)*
-- `audio` *(optional file, WAV/OGG/M4A/WEBM — clipped voice note)*
+- `image` *(optional file, JPEG/PNG/WebP, max **`4 MB`** — enforced via `MAX_UPLOAD_BYTES` with `413 Payload Too Large`)*
+- `image_url` *(optional string — public image URL; only when provided do we call SerpAPI `google_lens` / `google_reverse_image`)*
+- `audio` *(optional file, WAV/OGG/M4A/WEBM, max **`4 MB`** — clipped voice note)*
 - `query` *(optional string — typed dish name/description)*
 - `user_id` *(optional string)*
 - `lang` *(optional string, default `"en"`)*
 
-*(At least one of `image`, `audio`, or `query` is required; otherwise `400 Bad Request`.)*
+*(At least one of `image`, `image_url`, `audio`, or `query` is required; otherwise `400 Bad Request`. Files exceeding `MAX_UPLOAD_BYTES` (`4 MB`) MUST return `413 Payload Too Large` to stay under Vercel's `4.5 MB` serverless limit.)*
 
-**Example 1 — Catalog Hit (`is_verified: true`, `200 OK`):**
+> **SerpAPI Pipeline Rule (raw upload vs. public URL):**  
+> Because no public Supabase Storage bucket is configured yet, Android uploads raw image bytes. For raw uploads, run **`qwen38-27b` vision + SerpAPI web search (`engine=google`)** and set `"reverse_image_used": false`. Only invoke `google_lens` / `google_reverse_image` (with `"reverse_image_used": true`) when a public `image_url` is provided.
+
+**Example 1 — Catalog Hit (`is_verified: true`, raw upload, `200 OK`):**
 ```json
 {
   "mode": "mode_a",
@@ -519,7 +523,8 @@ Matches `Egg Bhurji` (`0` missing) and `Masala Omelette` (`0` missing)!
   "confidence": 0.94,
   "pipeline": {
     "vision_model": "qwen38-27b",
-    "reverse_image_used": true,
+    "serpapi_engine": "google",
+    "reverse_image_used": false,
     "fallback_llm_used": false
   },
   "show_caution_banner": false,
@@ -547,7 +552,8 @@ Matches `Egg Bhurji` (`0` missing) and `Masala Omelette` (`0` missing)!
   "confidence": 0.81,
   "pipeline": {
     "vision_model": "qwen38-27b",
-    "reverse_image_used": true,
+    "serpapi_engine": "google",
+    "reverse_image_used": false,
     "fallback_llm_used": true,
     "dedupe_action": "inserted_new"
   },
@@ -558,7 +564,7 @@ Matches `Egg Bhurji` (`0` missing) and `Masala Omelette` (`0` missing)!
     "title": "Goan Mushroom Xacuti",
     "slug": "goan-mushroom-xacuti",
     "is_verified": false,
-    "diet_tags": ["eggetarian", "vegan", "vegetarian"],
+    "diet_tags": [],
     "allergens": [],
     "prep_time_min": 20,
     "cook_time_min": 30,
@@ -568,15 +574,15 @@ Matches `Egg Bhurji` (`0` missing) and `Masala Omelette` (`0` missing)!
 ```
 
 ### `POST /api/v1/discover/fridge` *(Mode B — Multimodal Fridge Scan)*
-**Content-Type:** `multipart/form-data`  
+**Content-Type:** `multipart/form-data` *(requires `python-multipart` in `backend/requirements.txt`)*  
 **Form Fields:**
-- `image` *(optional file — fridge/countertop photo)*
-- `audio` *(optional file — spoken ingredient list in any of the 10 languages)*
+- `image` *(optional file, max **`4 MB`** — returns `413 Payload Too Large` if exceeded)*
+- `audio` *(optional file, max **`4 MB`** — spoken ingredient list in any of the 10 languages)*
 - `text` *(optional string — comma-separated ingredient list)*
 - `user_id` *(optional string)*
 - `lang` *(optional string, default `"en"`)*
 
-**Pipeline:** `Qwen3.8-27B VL` (image) or `Saaras STT` (audio) → canonical English tokens → delegates to the exact `match_ingredient_tokens` + `immediately_cookable` / `upgrade_suggestions` engine from Section 6!
+**Pipeline:** `Qwen3.8-27B VL` (image) or `Saaras STT` (audio) → canonical English tokens → **MUST import and call `app.db.queries.run_mode_b_match(...)` directly** (no duplicated SQL/RPC matching logic) so the returned payload matches Section 6 identically!
 
 **Response `200 OK`:** Same payload as `POST /api/v1/recipes/match-ingredients`, plus:
 ```json
@@ -749,16 +755,14 @@ Supported Path 1 `intent` values: `"next_step"`, `"prev_step"`, `"repeat_step"`,
 
 ## 11. Internal Backend Contract (Teammate 1 ↔ Teammate 2)
 
-Already available inside `backend/app/db/client.py`:
-- `get_supabase_client()` → lazy Supabase client singleton (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`).
-- `make_token_sorted_slug(title: str) -> str` → deterministic canonical slug (`"Paneer Butter Masala"` → `"butter-masala-paneer"`).
-- `compute_recipe_safety_metadata(ingredients: Iterable[Mapping[str, Any]]) -> tuple[list[str], list[str]]` → deterministic `(diet_tags, allergens)` rollup.
-- `check_db_connection() -> dict[str, int]` → exact row counts for all 4 tables.
-
-When Teammate 2 inserts an AI-reconstructed recipe (`is_verified = False`) during Mode A fallback:
-1. Run `pg_trgm` title similarity check (`> 0.75`) against `recipes.title` **and** compute `make_token_sorted_slug(title)` first.
-2. If duplicate exists, return the existing recipe with `"dedupe_action": "reused_existing"`.
-3. Otherwise map ingredients through `match_ingredient_tokens()`, compute `(diet_tags, allergens)` via `compute_recipe_safety_metadata()`, and insert with `is_verified = False`.
+Already available inside `backend/app/db/client.py`, `backend/app/db/constants.py`, and `backend/app/db/queries.py`:
+- **`MAX_UPLOAD_BYTES`** (`constants.py`) → `4 * 1024 * 1024` (4 MB). Enforce on every `UploadFile` endpoint and raise `HTTPException(status_code=413, ...)` when exceeded.
+- **`get_supabase_client()`** (`client.py`) → lazy Supabase client singleton (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`).
+- **`make_token_sorted_slug(title: str) -> str`** (`client.py`) → deterministic canonical slug (`"Paneer Butter Masala"` → `"butter-masala-paneer"`).
+- **`compute_recipe_safety_metadata(ingredients)`** (`client.py`) → deterministic `(diet_tags, allergens)` rollup.
+- **`run_mode_b_match(ingredients, *, user_id=None, sim_threshold=0.4, max_missing=2, apply_dietary_filter=True)`** (`queries.py`) → shared Mode B matcher returning `normalized_tokens`, `unmatched_tokens`, `dietary_filter_applied`, `immediately_cookable`, `upgrade_suggestions`. **Import this inside `POST /api/v1/discover/fridge` instead of duplicating RPC/matching code.**
+- **`find_similar_recipe(title, *, similarity_threshold=0.75)`** (`queries.py`) → slug + title similarity dedupe check.
+- **`save_fallback_recipe(title=..., ingredients=..., steps=..., ...)`** (`queries.py`) → safely persists AI-reconstructed dishes (`is_verified=False`) with dedupe and conservative `diet_tags=[]` whenever any ingredient is unmatched.
 
 ---
 

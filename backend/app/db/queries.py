@@ -94,6 +94,155 @@ def format_recipe_detail(recipe: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def run_mode_b_match(
+    ingredients: list[str],
+    *,
+    user_id: str | None = None,
+    sim_threshold: float = 0.4,
+    max_missing: int = 2,
+    apply_dietary_filter: bool = True,
+) -> dict[str, Any]:
+    """Shared Mode B fridge-to-recipe fuzzy matcher (reused by Teammate 1 & 2).
+
+    Resolves raw/transliterated tokens via Supabase `match_ingredient_tokens`
+    (`pg_trgm`), excludes pantry staples (`is_pantry_basic=TRUE`) from missing
+    counts, optionally enforces Stage 1 deterministic dietary/allergen filters,
+    and returns verified-first `immediately_cookable` and `upgrade_suggestions`.
+    """
+    cleaned_tokens: list[str] = []
+    seen: set[str] = set()
+    for raw in ingredients:
+        tok = str(raw).strip().lower()
+        if tok and tok not in seen:
+            seen.add(tok)
+            cleaned_tokens.append(tok)
+
+    if not cleaned_tokens:
+        raise ValueError("ingredients must contain at least one non-blank item.")
+
+    client = get_supabase_client()
+
+    hard_diet_tags: list[str] = []
+    excluded_allergens: list[str] = []
+    filter_applied = False
+    if apply_dietary_filter and user_id:
+        hard_diet_tags, excluded_allergens, filter_applied = fetch_user_safety_profile(
+            user_id
+        )
+
+    rpc_res = client.rpc(
+        "match_ingredient_tokens",
+        {"raw_tokens": cleaned_tokens, "sim_threshold": sim_threshold},
+    ).execute()
+
+    normalized_tokens: list[dict[str, Any]] = []
+    matched_raw_tokens: set[str] = set()
+    available_ids: set[int] = set()
+    for row in rpc_res.data or []:
+        raw_tok = str(row["raw_token"]).strip().lower()
+        ing_id = int(row["ingredient_id"])
+        matched_raw_tokens.add(raw_tok)
+        available_ids.add(ing_id)
+        normalized_tokens.append(
+            {
+                "raw_token": raw_tok,
+                "ingredient_id": ing_id,
+                "canonical_name": str(row["canonical_name"]),
+                "is_pantry_basic": bool(row["is_pantry_basic"]),
+                "similarity_score": round(float(row["similarity_score"]), 3),
+            }
+        )
+
+    unmatched_tokens = sorted(
+        tok for tok in cleaned_tokens if tok not in matched_raw_tokens
+    )
+
+    ing_res = (
+        client.table("normalized_ingredients")
+        .select("id, canonical_name, is_pantry_basic")
+        .execute()
+    )
+    ing_meta: dict[int, tuple[str, bool]] = {
+        int(row["id"]): (str(row["canonical_name"]), bool(row["is_pantry_basic"]))
+        for row in (ing_res.data or [])
+    }
+
+    recipes_res = (
+        client.table("recipes")
+        .select(
+            "id, title, slug, cuisine, prep_time_min, cook_time_min, servings, "
+            "est_cost_inr, swiggy_avg_cost_inr, diet_tags, allergens, "
+            "is_verified, ingredient_ids"
+        )
+        .execute()
+    )
+
+    immediately_cookable: list[dict[str, Any]] = []
+    upgrade_suggestions: list[dict[str, Any]] = []
+
+    for recipe in recipes_res.data or []:
+        if filter_applied:
+            is_safe, _, _ = evaluate_recipe_safety(
+                recipe, hard_diet_tags, excluded_allergens
+            )
+            if not is_safe:
+                continue
+
+        req_ids = sorted(
+            {
+                int(ing_id)
+                for ing_id in (recipe.get("ingredient_ids") or [])
+                if int(ing_id) in ing_meta and not ing_meta[int(ing_id)][1]
+            }
+        )
+        if not req_ids:
+            continue
+
+        matched_ids = [ing_id for ing_id in req_ids if ing_id in available_ids]
+        if not matched_ids:
+            continue
+
+        missing_ids = [ing_id for ing_id in req_ids if ing_id not in available_ids]
+        missing_count = len(missing_ids)
+        match_score = len(matched_ids) / len(req_ids)
+
+        if missing_count == 0 or missing_count <= max_missing:
+            card = format_recipe_summary(recipe, match_score=match_score)
+            card["matched_ingredients"] = sorted(ing_meta[i][0] for i in matched_ids)
+            card["missing_ingredients"] = sorted(ing_meta[i][0] for i in missing_ids)
+            card["missing_count"] = missing_count
+
+            if missing_count == 0:
+                immediately_cookable.append(card)
+            else:
+                upgrade_suggestions.append(card)
+
+    immediately_cookable.sort(
+        key=lambda r: (
+            not r["is_verified"],
+            -r["match_score"],
+            -len(r["matched_ingredients"]),
+            r["title"].lower(),
+        )
+    )
+    upgrade_suggestions.sort(
+        key=lambda r: (
+            not r["is_verified"],
+            r["missing_count"],
+            -r["match_score"],
+            r["title"].lower(),
+        )
+    )
+
+    return {
+        "normalized_tokens": normalized_tokens,
+        "unmatched_tokens": unmatched_tokens,
+        "dietary_filter_applied": filter_applied,
+        "immediately_cookable": immediately_cookable,
+        "upgrade_suggestions": upgrade_suggestions,
+    }
+
+
 def find_similar_recipe(
     title: str,
     *,
