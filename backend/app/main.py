@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.routes.debug import router as debug_router
 from app.routes.debug_ai import router as debug_ai_router
+from app.routes.profiles import router as profiles_router
 
 # Load backend/.env when running locally (no-op on Vercel where env vars are injected)
 _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
@@ -63,3 +64,4 @@ async def health() -> dict[str, str]:
 # - Teammate 2: /api/v1/debug/ping-ai and AI/voice pipelines
 app.include_router(debug_router)
 app.include_router(debug_ai_router)
+app.include_router(profiles_router)
