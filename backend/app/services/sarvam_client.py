@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from typing import Any
 
@@ -64,6 +65,26 @@ def _sanitize_body(text: str, secret: str) -> str:
     return cleaned[:_MAX_ERROR_BODY_CHARS]
 
 
+def _extract_chat_content(data: dict[str, Any], endpoint: str, secret: str) -> str:
+    choices = data.get("choices")
+    content: Any = None
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        if isinstance(first, dict):
+            message = first.get("message")
+            if isinstance(message, dict):
+                content = message.get("content")
+
+    if not isinstance(content, str) or not content.strip():
+        raise SarvamAPIError(
+            "Sarvam chat completion returned empty content",
+            status_code=200,
+            endpoint=endpoint,
+            body=_sanitize_body(str(data), secret),
+        )
+    return content.strip()
+
+
 class SarvamClient:
     """Async context-managed HTTP client for Sarvam AI endpoints."""
 
@@ -86,7 +107,6 @@ class SarvamClient:
             base_url=self._base_url,
             headers={
                 "api-subscription-key": self._api_key,
-                "Content-Type": "application/json",
             },
             timeout=self._timeout,
             transport=self._transport,
@@ -108,18 +128,7 @@ class SarvamClient:
             )
         return self._client
 
-    async def _post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
-        client = self._get_client()
-        try:
-            response = await client.post(endpoint, json=payload)
-        except httpx.HTTPError as exc:
-            safe_msg = _sanitize_body(f"{type(exc).__name__}: {exc}", self._api_key)
-            raise SarvamAPIError(
-                "Sarvam AI request failed",
-                endpoint=endpoint,
-                body=safe_msg,
-            ) from exc
-
+    def _parse_response(self, response: httpx.Response, endpoint: str) -> dict[str, Any]:
         if response.status_code >= 400:
             safe_body = _sanitize_body(response.text, self._api_key)
             raise SarvamAPIError(
@@ -148,6 +157,38 @@ class SarvamClient:
             )
         return data
 
+    async def _post_json(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+        client = self._get_client()
+        try:
+            response = await client.post(endpoint, json=payload)
+        except httpx.HTTPError as exc:
+            safe_msg = _sanitize_body(f"{type(exc).__name__}: {exc}", self._api_key)
+            raise SarvamAPIError(
+                "Sarvam AI request failed",
+                endpoint=endpoint,
+                body=safe_msg,
+            ) from exc
+        return self._parse_response(response, endpoint)
+
+    async def _post_multipart(
+        self,
+        endpoint: str,
+        *,
+        files: dict[str, tuple[str, bytes, str]],
+        data: dict[str, str],
+    ) -> dict[str, Any]:
+        client = self._get_client()
+        try:
+            response = await client.post(endpoint, files=files, data=data)
+        except httpx.HTTPError as exc:
+            safe_msg = _sanitize_body(f"{type(exc).__name__}: {exc}", self._api_key)
+            raise SarvamAPIError(
+                "Sarvam AI request failed",
+                endpoint=endpoint,
+                body=safe_msg,
+            ) from exc
+        return self._parse_response(response, endpoint)
+
     async def chat_105b(
         self,
         messages: list[dict[str, str]],
@@ -156,6 +197,7 @@ class SarvamClient:
         temperature: float = 0.6,
         max_tokens: int = 512,
         reasoning_effort: str | None = "none",
+        response_format: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Call Sarvam chat completions endpoint (default: sarvam-105b)."""
         endpoint = "/v2/chat/completions"
@@ -167,30 +209,97 @@ class SarvamClient:
         }
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
+        if response_format is not None:
+            payload["response_format"] = response_format
 
         data = await self._post_json(endpoint, payload)
-
-        choices = data.get("choices")
-        content: Any = None
-        if isinstance(choices, list) and choices:
-            first = choices[0]
-            if isinstance(first, dict):
-                message = first.get("message")
-                if isinstance(message, dict):
-                    content = message.get("content")
-
-        if not isinstance(content, str) or not content.strip():
-            raise SarvamAPIError(
-                "Sarvam chat completion returned empty content",
-                status_code=200,
-                endpoint=endpoint,
-                body=_sanitize_body(str(data), self._api_key),
-            )
+        content = _extract_chat_content(data, endpoint, self._api_key)
 
         return {
             "model": model,
-            "content": content.strip(),
+            "content": content,
             "usage": data.get("usage", {}) if isinstance(data.get("usage"), dict) else {},
+        }
+
+    async def vision_qwen(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        prompt: str,
+        *,
+        model: str = "qwen38-27b",
+        max_tokens: int = 1024,
+        temperature: float = 0.2,
+        json_mode: bool = True,
+    ) -> dict[str, Any]:
+        """Analyze an image using inline base64 data URI on Sarvam Qwen VL."""
+        if not image_bytes:
+            raise ValueError("image_bytes must be non-empty.")
+
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        data_uri = f"data:{mime_type};base64,{b64}"
+
+        endpoint = "/v2/chat/completions"
+        payload: dict[str, Any] = {
+            "model": model,
+            "reasoning_effort": "none",
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                }
+            ],
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+
+        data = await self._post_json(endpoint, payload)
+        content = _extract_chat_content(data, endpoint, self._api_key)
+
+        return {
+            "model": model,
+            "content": content,
+            "usage": data.get("usage", {}) if isinstance(data.get("usage"), dict) else {},
+        }
+
+    async def stt_saaras(
+        self,
+        audio_bytes: bytes,
+        filename: str = "audio.wav",
+        content_type: str = "audio/wav",
+        *,
+        model: str = "saaras:v4",
+        mode: str = "translate",
+        language_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Transcribe/translate speech via Sarvam Saaras STT."""
+        if not audio_bytes:
+            raise ValueError("audio_bytes must be non-empty.")
+
+        endpoint = "/speech-to-text"
+        form_data: dict[str, str] = {
+            "model": model,
+            "mode": mode,
+        }
+        if language_code and mode != "translate":
+            form_data["language_code"] = language_code
+
+        files = {
+            "file": (filename, audio_bytes, content_type),
+        }
+        data = await self._post_multipart(endpoint, files=files, data=form_data)
+        transcript = str(data.get("transcript", "")).strip()
+
+        return {
+            "model": model,
+            "mode": mode,
+            "transcript": transcript,
+            "language_code": data.get("language_code"),
         }
 
     async def translate_mayura(
@@ -233,25 +342,6 @@ class SarvamClient:
             "translated_text": translated_text.strip(),
         }
 
-    async def vision_qwen(
-        self,
-        image_bytes: bytes,
-        prompt: str,
-        *,
-        model: str = "qwen38-27b",
-    ) -> dict[str, Any]:
-        """Stub for Days 2-4 multimodal vision analysis (target model: qwen38-27b)."""
-        raise NotImplementedError("vision_qwen is scheduled for Phase 2+.")
-
-    async def stt_saaras(
-        self,
-        audio_bytes: bytes,
-        *,
-        language_code: str = "unknown",
-    ) -> dict[str, Any]:
-        """Stub for Days 2-4 speech-to-text via Saaras."""
-        raise NotImplementedError("stt_saaras is scheduled for Phase 2+.")
-
     async def tts_bulbul(
         self,
         text: str,
@@ -259,8 +349,8 @@ class SarvamClient:
         target_language_code: str = "hi-IN",
         speaker: str | None = None,
     ) -> bytes:
-        """Stub for Days 2-4 text-to-speech via Bulbul."""
-        raise NotImplementedError("tts_bulbul is scheduled for Phase 2+.")
+        """Stub for Days 3-4 text-to-speech via Bulbul."""
+        raise NotImplementedError("tts_bulbul is scheduled for Phase 3+.")
 
     async def route_prism(
         self,
@@ -268,5 +358,5 @@ class SarvamClient:
         *,
         candidates: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Stub for Days 2-4 intent routing via Sarvam Prism."""
-        raise NotImplementedError("route_prism is scheduled for Phase 2+.")
+        """Stub for Day 4 intent routing via Sarvam Prism."""
+        raise NotImplementedError("route_prism is scheduled for Phase 4.")
