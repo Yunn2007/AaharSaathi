@@ -1,0 +1,408 @@
+{
+  "info": {
+    "_postman_id": "aaharsaathi-api-v1-collection",
+    "name": "AaharSaathi API v1 (Team Collection)",
+    "description": "Shared API collection for AaharSaathi (Backend + Sarvam AI + Native Android). Wake-word: 'Hey Anjali'. Zero secrets embedded — set base_url, user_id, recipe_id, and target_lang in collection variables.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000" },
+    { "key": "user_id", "value": "device-android-001" },
+    { "key": "recipe_id", "value": "1" },
+    { "key": "target_lang", "value": "hi-IN" },
+    { "key": "lang_short", "value": "hi" }
+  ],
+  "item": [
+    {
+      "name": "01. Meta & Debug (LIVE)",
+      "item": [
+        {
+          "name": "Service Info (GET /)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/",
+              "host": ["{{base_url}}"],
+              "path": [""]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"service\": \"aaharsaathi-backend\",\n  \"status\": \"ok\",\n  \"wake_word\": \"Hey Anjali\",\n  \"docs\": \"/docs\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Healthcheck (GET /health)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": ["{{base_url}}"],
+              "path": ["health"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"status\": \"ok\",\n  \"service\": \"aaharsaathi-backend\",\n  \"environment\": \"development\",\n  \"wake_word\": \"Hey Anjali\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "DB Ping (GET /api/v1/debug/db-ping)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/debug/db-ping",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "debug", "db-ping"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Seeded)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"status\": \"ok\",\n  \"database\": \"supabase-postgres\",\n  \"tables\": {\n    \"normalized_ingredients\": 92,\n    \"recipes\": 40,\n    \"user_profiles\": 0,\n    \"recipe_translations\": 0\n  }\n}"
+            },
+            {
+              "name": "503 Missing Env",
+              "status": "Service Unavailable",
+              "code": 503,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"detail\": \"Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment.\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "AI Ping — Sarvam 105B + Mayura (GET /api/v1/debug/ping-ai)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/debug/ping-ai?target_lang={{target_lang}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "debug", "ping-ai"],
+              "query": [{ "key": "target_lang", "value": "{{target_lang}}" }]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Hindi)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"status\": \"ok\",\n  \"chat_model\": \"sarvam-105b\",\n  \"translate_model\": \"mayura:v1\",\n  \"english_tip\": \"Toast whole spices in warm oil first to release their full aroma.\",\n  \"target_lang\": \"hi-IN\",\n  \"translated_tip\": \"पूरे मसालों की पूरी खुशबू के लिए उन्हें पहले हल्के गरम तेल में भूनें।\",\n  \"latency_ms\": 842\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02. User Preferences (DAY 2)",
+      "item": [
+        {
+          "name": "Get User Preferences",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/users/preferences?user_id={{user_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "users", "preferences"],
+              "query": [{ "key": "user_id", "value": "{{user_id}}" }]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Existing User)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"user_id\": \"device-android-001\",\n  \"is_new_user\": false,\n  \"hard_diet_tags\": [\"jain\"],\n  \"excluded_allergens\": [\"peanuts\"],\n  \"health_goal\": \"low_oil\",\n  \"spice_level\": 2,\n  \"sweetness_level\": 3,\n  \"preferred_lang\": \"gu\",\n  \"updated_at\": \"2026-12-26T08:15:30.123Z\"\n}"
+            },
+            {
+              "name": "200 OK (New User Defaults)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"user_id\": \"device-android-new-999\",\n  \"is_new_user\": true,\n  \"hard_diet_tags\": [],\n  \"excluded_allergens\": [],\n  \"health_goal\": \"none\",\n  \"spice_level\": 3,\n  \"sweetness_level\": 3,\n  \"preferred_lang\": \"hi\",\n  \"updated_at\": null\n}"
+            }
+          ]
+        },
+        {
+          "name": "Upsert User Preferences (Jain + Low Oil)",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": \"{{user_id}}\",\n  \"hard_diet_tags\": [\"jain\"],\n  \"excluded_allergens\": [\"peanuts\"],\n  \"health_goal\": \"low_oil\",\n  \"spice_level\": 2,\n  \"sweetness_level\": 3,\n  \"preferred_lang\": \"gu\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/users/preferences",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "users", "preferences"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Saved)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"status\": \"saved\",\n  \"user_id\": \"device-android-001\",\n  \"is_new_user\": false,\n  \"hard_diet_tags\": [\"jain\"],\n  \"excluded_allergens\": [\"peanuts\"],\n  \"health_goal\": \"low_oil\",\n  \"spice_level\": 2,\n  \"sweetness_level\": 3,\n  \"preferred_lang\": \"gu\",\n  \"updated_at\": \"2026-12-26T08:20:11.456Z\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03. Recipes & Mode B Fuzzy Search (DAY 2)",
+      "item": [
+        {
+          "name": "Search Recipes (Verified-First)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/recipes/search?q=panir+butter&limit=5",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "recipes", "search"],
+              "query": [
+                { "key": "q", "value": "panir butter" },
+                { "key": "limit", "value": "5" }
+              ]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Verified Outranks Unverified)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"query\": \"panir butter\",\n  \"total\": 2,\n  \"dietary_filter_applied\": false,\n  \"results\": [\n    {\n      \"id\": 1,\n      \"title\": \"Paneer Butter Masala\",\n      \"slug\": \"butter-masala-paneer\",\n      \"cuisine\": \"North Indian\",\n      \"is_verified\": true,\n      \"show_caution_banner\": false,\n      \"match_score\": 0.68\n    },\n    {\n      \"id\": 41,\n      \"title\": \"Dhaba Style Butter Paneer\",\n      \"slug\": \"butter-dhaba-paneer-style\",\n      \"cuisine\": \"North Indian\",\n      \"is_verified\": false,\n      \"show_caution_banner\": true,\n      \"match_score\": 0.82\n    }\n  ]\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Recipe Detail by ID",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/v1/recipes/{{recipe_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "recipes", "{{recipe_id}}"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 26,\n  \"title\": \"Soft South Indian Idli\",\n  \"slug\": \"idli-indian-soft-south\",\n  \"cuisine\": \"Tamil Nadu\",\n  \"prep_time_min\": 20,\n  \"cook_time_min\": 12,\n  \"servings\": 4,\n  \"est_cost_inr\": 45,\n  \"swiggy_avg_cost_inr\": 150,\n  \"diet_tags\": [\"eggetarian\", \"jain\", \"vegan\", \"vegetarian\"],\n  \"allergens\": [],\n  \"is_verified\": true,\n  \"show_caution_banner\": false,\n  \"source_url\": \"https://www.indianhealthyrecipes.com\",\n  \"ingredients\": [\n    { \"name\": \"idli rice\", \"quantity\": \"3 cups parboiled short-grain\", \"is_pantry_basic\": false },\n    { \"name\": \"whole urad dal\", \"quantity\": \"1 cup skinned\", \"is_pantry_basic\": false },\n    { \"name\": \"salt\", \"quantity\": \"1.5 tsp\", \"is_pantry_basic\": true }\n  ],\n  \"steps\": [\n    { \"step\": 1, \"instruction\": \"Rinse and soak idli rice separately from urad dal and fenugreek seeds for 4-6 hours.\", \"timer_sec\": 18000 }\n  ]\n}"
+            },
+            {
+              "name": "404 Not Found",
+              "status": "Not Found",
+              "code": 404,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"detail\": \"Recipe 9999 not found.\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Mode B — Match Ingredients (Hindi/Marathi/Typo Mix)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ingredients\": [\"kanda\", \"tamator\", \"paner\", \"hari mirch\", \"shimla mirch\", \"dhaniya\"],\n  \"user_id\": \"{{user_id}}\",\n  \"sim_threshold\": 0.4,\n  \"max_missing\": 2,\n  \"apply_dietary_filter\": true\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/recipes/match-ingredients",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "recipes", "match-ingredients"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Cookable + 1-2 Missing)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"normalized_tokens\": [\n    { \"raw_token\": \"kanda\", \"ingredient_id\": 33, \"canonical_name\": \"onion\", \"is_pantry_basic\": false, \"similarity_score\": 1.0 },\n    { \"raw_token\": \"tamator\", \"ingredient_id\": 39, \"canonical_name\": \"tomato\", \"is_pantry_basic\": false, \"similarity_score\": 0.45 },\n    { \"raw_token\": \"paner\", \"ingredient_id\": 60, \"canonical_name\": \"paneer\", \"is_pantry_basic\": false, \"similarity_score\": 0.62 }\n  ],\n  \"unmatched_tokens\": [],\n  \"dietary_filter_applied\": true,\n  \"immediately_cookable\": [\n    {\n      \"id\": 24,\n      \"title\": \"Jain Paneer Bhurji\",\n      \"is_verified\": true,\n      \"show_caution_banner\": false,\n      \"match_score\": 1.0,\n      \"missing_ingredients\": [],\n      \"missing_count\": 0\n    }\n  ],\n  \"upgrade_suggestions\": [\n    {\n      \"id\": 6,\n      \"title\": \"Palak Paneer\",\n      \"is_verified\": true,\n      \"show_caution_banner\": false,\n      \"match_score\": 0.67,\n      \"missing_ingredients\": [\"spinach\", \"ginger\"],\n      \"missing_count\": 2\n    }\n  ]\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04. Multimodal Discovery — Modes A & B (DAY 2)",
+      "item": [
+        {
+          "name": "Mode A — Identify Finished Dish (Text/Image/Audio)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "query", "value": "Paneer Butter Masala", "type": "text" },
+                { "key": "user_id", "value": "{{user_id}}", "type": "text" },
+                { "key": "lang", "value": "{{lang_short}}", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/discover/dish",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "discover", "dish"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (AI Fallback — Caution Banner Required)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"mode\": \"mode_a\",\n  \"source\": \"ai_fallback\",\n  \"identified_dish\": \"Goan Mushroom Xacuti\",\n  \"confidence\": 0.81,\n  \"show_caution_banner\": true,\n  \"caution_message\": \"This recipe is an AI recreation based on model knowledge without a verified curated source. Please use caution while preparing it.\",\n  \"recipe\": { \"id\": 41, \"title\": \"Goan Mushroom Xacuti\", \"is_verified\": false }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Mode B — Multimodal Fridge Discovery",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "text", "value": "anda, pyaaz, tamatar, hari mirch", "type": "text" },
+                { "key": "user_id", "value": "{{user_id}}", "type": "text" },
+                { "key": "lang", "value": "{{lang_short}}", "type": "text" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/discover/fridge",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "discover", "fridge"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05. Personalization & Pre-Fetch (DAY 3)",
+      "item": [
+        {
+          "name": "Personalize Recipe (Stage 1 + Stage 2 Bounded Swaps)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"user_id\": \"{{user_id}}\",\n  \"health_goal\": \"low_oil\",\n  \"spice_level\": 4,\n  \"sweetness_level\": 2\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/recipes/{{recipe_id}}/personalize",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "recipes", "{{recipe_id}}", "personalize"]
+            }
+          },
+          "response": [
+            {
+              "name": "403 Blocked by Stage 1 Allergy Filter",
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"detail\": \"Recipe 'Paneer Butter Masala' violates user exclusions: allergens=['dairy']. LLM personalization was blocked.\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Start Cooking Pre-Fetch (Translation + TTS Bundle)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"recipe_id\": 2,\n  \"lang\": \"{{lang_short}}\",\n  \"health_goal\": \"none\",\n  \"include_audio\": true,\n  \"speaker\": \"default\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/cook/prefetch",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "cook", "prefetch"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK (Cache HIT)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"recipe_id\": 2,\n  \"lang\": \"hi\",\n  \"sarvam_lang_code\": \"hi-IN\",\n  \"health_goal\": \"none\",\n  \"cache_status\": \"HIT\",\n  \"is_verified\": true,\n  \"show_caution_banner\": false,\n  \"translated_title\": \"दाल तड़का\",\n  \"tweak_summary\": null,\n  \"steps\": [\n    {\n      \"step\": 1,\n      \"instruction\": \"धुली हुई तूर दाल को 3.5 कप पानी, हल्दी और नमक के साथ 4-5 सीटी आने तक प्रेशर कुकर में पकाएं।\",\n      \"timer_sec\": 720,\n      \"audio_format\": \"wav\",\n      \"audio_base64\": \"<base64-encoded-audio-chunk>\"\n    }\n  ]\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06. Hands-Free Voice — Hey Anjali (DAY 4)",
+      "item": [
+        {
+          "name": "Voice Command (Saaras STT + Sarvam Prism + Q&A)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "recipe_id", "value": "{{recipe_id}}", "type": "text" },
+                { "key": "current_step", "value": "3", "type": "text" },
+                { "key": "lang", "value": "{{lang_short}}", "type": "text" },
+                { "key": "user_id", "value": "{{user_id}}", "type": "text" },
+                { "key": "audio", "type": "file", "src": "" }
+              ]
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/cook/voice-command",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "cook", "voice-command"]
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK — Path 1 (Timer)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"path\": \"path_1\",\n  \"intent\": \"set_timer\",\n  \"transcript\": \"5 minute ka timer lagao\",\n  \"confidence\": 0.96,\n  \"timer_seconds\": 300,\n  \"answer_text\": null,\n  \"audio_base64\": null,\n  \"latency_ms\": 235\n}"
+            },
+            {
+              "name": "200 OK — Path 2 (Contextual Q&A)",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"path\": \"path_2\",\n  \"intent\": \"cooking_qa\",\n  \"transcript\": \"kya main butter ki jagah ghee daal sakta hoon\",\n  \"confidence\": 0.95,\n  \"timer_seconds\": null,\n  \"answer_text\": \"हाँ, आप मक्खन की जगह उतनी ही मात्रा में देसी घी इस्तेमाल कर सकते हैं — बस आँच धीमी रखें ताकि मसाले जलें नहीं।\",\n  \"audio_format\": \"wav\",\n  \"audio_base64\": \"<base64-encoded-bulbul-tts>\",\n  \"latency_ms\": 1120\n}"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
