@@ -42,21 +42,30 @@ LANG_SHORT_TO_BCP47: dict[str, str] = {
     "kn": "kn-IN",
     "ml": "ml-IN",
     "pa": "pa-IN",
+    "or": "od-IN",  # Odia: Android uses ISO 'or', Sarvam expects 'od-IN'
 }
 
-LANG_BCP47_TO_SHORT: dict[str, str] = {
-    bcp.lower(): short for short, bcp in LANG_SHORT_TO_BCP47.items()
+# Accept alternate/alias codes on input and map to canonical short code
+_LANG_ALIASES_TO_SHORT: dict[str, str] = {
+    **{bcp.lower(): short for short, bcp in LANG_SHORT_TO_BCP47.items()},
+    "od": "or",
+    "or-in": "or",
 }
 
 
 def normalize_lang_code(value: str) -> str:
-    """Normalize short ISO ('hi') or BCP-47 ('hi-IN') to canonical short code ('hi')."""
+    """Normalize short ISO ('hi', 'or') or BCP-47 ('hi-IN', 'od-IN') to canonical short code."""
     cleaned = value.strip().lower()
     if cleaned in LANG_SHORT_TO_BCP47:
         return cleaned
-    if cleaned in LANG_BCP47_TO_SHORT:
-        return LANG_BCP47_TO_SHORT[cleaned]
+    if cleaned in _LANG_ALIASES_TO_SHORT:
+        return _LANG_ALIASES_TO_SHORT[cleaned]
     supported = ", ".join(sorted(LANG_SHORT_TO_BCP47))
     raise ValueError(
         f"Unsupported language code '{value}'. Supported: {supported} (or matching *-IN BCP-47 codes)."
     )
+
+
+def to_sarvam_bcp47(value: str) -> str:
+    """Convert any supported short/alias/BCP-47 language code to Sarvam BCP-47 format."""
+    return LANG_SHORT_TO_BCP47[normalize_lang_code(value)]
