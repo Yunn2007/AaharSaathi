@@ -4,8 +4,9 @@ import android.annotation.SuppressLint;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
-import android.content.res.ColorStateList;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,20 +19,31 @@ import android.speech.tts.Voice;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.View;
+import android.view.Gravity;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.util.Locale;
 import java.util.Set;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 public final class DiscoveryActivity extends AppActivity {
     static final String EXTRA_INGREDIENT_MODE = "ingredient_mode";
-    private static final int TAKE_PHOTO = 1;
+    static final String EXTRA_RECIPE_ID = "recipe_id";
+    static final String EXTRA_INPUT_ACTION = "input_action";
+    static final String LAST_RECIPE = "last_recipe_id:" + BuildConfig.API_BASE_URL;
+    static final int TAKE_PHOTO = 1;
+    static final int VOICE_PICKER = 5;
     private static final int PICK_PHOTO = 2;
     private static final int RECORD_AUDIO = 3;
     private static final int PICK_AUDIO = 4;
@@ -40,18 +52,35 @@ public final class DiscoveryActivity extends AppActivity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable timerTick = this::updateTimer;
+    private final ApiClient api = new ApiClient(BuildConfig.API_BASE_URL);
+    private SharedPreferences store;
+    private JSONObject liveResults;
+    private JSONObject liveDetail;
+    private PreviewCatalog.Recipe activeRecipe;
+    private JSONObject personalizedDetail;
+    private PreviewCatalog.Recipe personalizedRecipe;
+    private JSONObject cookingDetail;
+    private PreviewCatalog.Recipe cookingRecipe;
+    private String[] downloadedAudio;
+    private String cookingLanguage;
+    private MediaPlayer player;
+    private int cookingNotice;
+    private boolean directRecipe;
     private boolean ingredientMode;
     private Page currentPage = Page.INPUT;
     private int recipeIndex;
     private int stepIndex;
+    // Positive entries are elapsed-realtime deadlines. Negative entries hold paused milliseconds.
     private long[] deadlines;
     private String draft = "";
+    private String alternateDraft = "";
     private Uri attachmentUri;
     private Bitmap cameraPreview;
     private int attachmentLabel;
     private EditText input;
     private TextView timerText;
     private Button timerButton;
+    private LinearLayout stepContent;
     private TextView feedback;
     private TextToSpeech speech;
     private boolean speechReady;
@@ -60,24 +89,69 @@ public final class DiscoveryActivity extends AppActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        store = getSharedPreferences(Preferences.STORE, MODE_PRIVATE);
         ingredientMode = getIntent().getBooleanExtra(EXTRA_INGREDIENT_MODE, false);
+        directRecipe = getIntent().hasExtra(EXTRA_RECIPE_ID);
         if (state != null) {
             currentPage = Page.values()[state.getInt("page")];
             recipeIndex = state.getInt("recipe");
             stepIndex = state.getInt("step");
             deadlines = state.getLongArray("timers");
             draft = state.getString("draft", "");
+            alternateDraft = state.getString("alternate_draft", "");
+            ingredientMode = state.getBoolean("ingredient_mode", ingredientMode);
             attachmentLabel = state.getInt("attachment_label");
             String uri = state.getString("attachment_uri");
             attachmentUri = uri == null ? null : Uri.parse(uri);
             cameraPreview = state.getParcelable("camera_preview");
+            try {
+                String json = state.getString("live_results");
+                liveResults = json == null ? null : new JSONObject(json);
+                json = state.getString("live_recipe");
+                if (json != null) {
+                    liveDetail = new JSONObject(json);
+                    activeRecipe = RecipePayload.detail(liveDetail);
+                }
+                json = state.getString("personalized_recipe");
+                if (json != null) {
+                    personalizedDetail = new JSONObject(json);
+                    personalizedRecipe = RecipePayload.detail(personalizedDetail);
+                }
+                json = state.getString("cooking_recipe");
+                if (json != null) {
+                    cookingDetail = new JSONObject(json);
+                    cookingRecipe = RecipePayload.detail(cookingDetail);
+                    downloadedAudio = state.getStringArray("downloaded_audio");
+                    cookingLanguage = state.getString("cooking_language");
+                }
+                cookingNotice = state.getInt("cooking_notice");
+            } catch (org.json.JSONException invalidState) {
+                currentPage = Page.INPUT;
+                liveResults = null;
+                resetRecipe();
+            }
         }
         if (Build.VERSION.SDK_INT >= 33) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack
             );
         }
-        render(currentPage);
+        if (directRecipe && getIntent().getLongExtra(EXTRA_RECIPE_ID, 0) > 0
+            && (state == null || activeRecipe == null)) {
+            showDirectRecipe(getIntent().getLongExtra(EXTRA_RECIPE_ID, 0));
+        } else if (directRecipe && state == null) {
+            render(Page.RECIPE);
+        } else {
+            render(currentPage);
+            if (state == null) {
+                int action = getIntent().getIntExtra(EXTRA_INPUT_ACTION, 0);
+                if (action == TAKE_PHOTO) {
+                    launch(new Intent(MediaStore.ACTION_IMAGE_CAPTURE), TAKE_PHOTO, R.string.camera_unavailable);
+                } else if (action == VOICE_PICKER) {
+                    chooseVoiceNote();
+                }
+            }
+        }
     }
 
     @Override
@@ -89,11 +163,28 @@ public final class DiscoveryActivity extends AppActivity {
         state.putInt("step", stepIndex);
         state.putLongArray("timers", deadlines);
         state.putString("draft", draft);
+        state.putString("alternate_draft", alternateDraft);
+        state.putBoolean("ingredient_mode", ingredientMode);
         state.putInt("attachment_label", attachmentLabel);
         if (attachmentUri != null) {
             state.putString("attachment_uri", attachmentUri.toString());
         }
         state.putParcelable("camera_preview", cameraPreview);
+        if (liveResults != null) {
+            state.putString("live_results", liveResults.toString());
+        }
+        if (liveDetail != null) {
+            state.putString("live_recipe", liveDetail.toString());
+        }
+        if (personalizedDetail != null) {
+            state.putString("personalized_recipe", personalizedDetail.toString());
+        }
+        if (cookingDetail != null) {
+            state.putString("cooking_recipe", cookingDetail.toString());
+            state.putStringArray("downloaded_audio", downloadedAudio);
+            state.putString("cooking_language", cookingLanguage);
+        }
+        state.putInt("cooking_notice", cookingNotice);
     }
 
     @Override
@@ -113,6 +204,10 @@ public final class DiscoveryActivity extends AppActivity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        stopPlayback();
+        if (isFinishing()) {
+            CookingBundle.discard(downloadedAudio);
+        }
         if (speech != null) {
             speech.shutdown();
         }
@@ -132,17 +227,29 @@ public final class DiscoveryActivity extends AppActivity {
         switch (currentPage) {
             case INPUT, FINISHED -> finish();
             case RESULTS -> render(Page.INPUT);
-            case RECIPE -> render(Page.RESULTS);
+            case RECIPE -> {
+                if (directRecipe) {
+                    finish();
+                } else {
+                    render(Page.RESULTS);
+                }
+            }
             case COOKING -> render(Page.RECIPE);
         }
     }
 
     private void render(Page page) {
+        render(page, 0);
+    }
+
+    private void render(Page page, int stepDirection) {
+        Page previous = currentPage;
         captureDraft();
         handler.removeCallbacks(timerTick);
         stopSpeech();
         input = null;
         timerText = null;
+        stepContent = null;
         feedback = null;
         currentPage = page;
         switch (page) {
@@ -152,35 +259,65 @@ public final class DiscoveryActivity extends AppActivity {
             case COOKING -> showCooking();
             case FINISHED -> showFinished();
         }
+        if (previous != page) {
+            revealPage();
+        } else if (stepDirection != 0 && stepContent != null) {
+            reveal(stepContent, stepDirection * 6, 220);
+        }
     }
 
     private void showInput() {
-        LinearLayout content = page(ingredientMode ? R.string.mode_ingredients : R.string.mode_dish, this::goBack);
+        LinearLayout content = editorialPage(getString(ingredientMode
+            ? R.string.mode_ingredients : R.string.mode_dish), this::goBack);
+        appBarTitle(getString(R.string.discover));
         content.setFocusableInTouchMode(true);
         content.requestFocus();
-        content.addView(text(getString(ingredientMode ? R.string.ingredients_intro : R.string.dish_intro), BODY));
+        Button ingredients = modeButton(R.string.ingredient_tab, ingredientMode);
+        Button dish = modeButton(R.string.finished_dish_tab, !ingredientMode);
+        ingredients.setOnClickListener(view -> selectMode(true));
+        dish.setOnClickListener(view -> selectMode(false));
+        actionPair(content, ingredients, dish);
         input = new EditText(this);
+        input.setId(View.generateViewId());
+        TextView label = heading(getString(ingredientMode ? R.string.kitchen_input : R.string.dish_input), LABEL);
+        label.setLabelFor(input.getId());
+        label.setPadding(0, dp(18), 0, 0);
+        content.addView(label);
         input.setHint(ingredientMode ? R.string.ingredients_hint : R.string.dish_hint);
         input.setHintTextColor(getColor(R.color.app_secondary));
+        input.setTextColor(getColor(R.color.app_ink));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2_000)});
         input.setMinLines(2);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        outlineInput(input);
         input.setTextSize(BODY);
         input.setText(draft);
-        content.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        addButton(content, R.string.sample_input).setOnClickListener(view ->
-            input.setText(ingredientMode ? "moong dal, rice, cumin" : "tomato poha")
+        LinearLayout.LayoutParams inputSpace = new LinearLayout.LayoutParams(-1, -2);
+        inputSpace.topMargin = dp(12);
+        content.addView(input, inputSpace);
+        Button example = button(getString(R.string.sample_input), false);
+        LinearLayout.LayoutParams exampleSpace = new LinearLayout.LayoutParams(-2, -2);
+        exampleSpace.topMargin = dp(8);
+        content.addView(example, exampleSpace);
+        example.setOnClickListener(view ->
+            input.setText(ingredientMode ? R.string.ingredients_example : R.string.dish_example)
         );
 
-        LinearLayout media = group(content, R.string.media_input);
+        LinearLayout media = panel(content, getString(R.string.media_input),
+            R.color.app_primary_container, R.color.app_ink);
         Button camera = button(getString(R.string.camera), false);
         Button gallery = button(getString(R.string.gallery), false);
         camera.setOnClickListener(view -> launch(
             new Intent(MediaStore.ACTION_IMAGE_CAPTURE), TAKE_PHOTO, R.string.camera_unavailable
         ));
         gallery.setOnClickListener(view -> pickFile("image/*", PICK_PHOTO));
+        leadingIcon(camera, R.drawable.ic_camera);
+        leadingIcon(gallery, R.drawable.ic_gallery);
         actionPair(media, camera, gallery);
-        addButton(media, R.string.voice_note).setOnClickListener(view -> chooseVoiceNote());
+        Button voice = addButton(media, R.string.voice_note);
+        leadingIcon(voice, R.drawable.ic_mic);
+        voice.setOnClickListener(view -> chooseVoiceNote());
         attachFeedback(media);
 
         if (attachmentLabel != 0) {
@@ -203,7 +340,98 @@ public final class DiscoveryActivity extends AppActivity {
             });
         }
 
-        addButton(actionArea(), R.string.sample_results, true).setOnClickListener(view -> render(Page.RESULTS));
+        addButton(content, R.string.offline_preview).setOnClickListener(view -> {
+            liveResults = null;
+            resetRecipe();
+            render(Page.RESULTS);
+        });
+        Button search = addButton(actionArea(), R.string.find_recipes, true);
+        search.setOnClickListener(view -> requestDiscovery(search));
+    }
+
+    private void selectMode(boolean ingredients) {
+        if (ingredientMode == ingredients) {
+            return;
+        }
+        captureDraft();
+        String previous = draft;
+        draft = alternateDraft;
+        alternateDraft = previous;
+        ingredientMode = ingredients;
+        input = null;
+        render(Page.INPUT);
+    }
+
+    private void requestDiscovery(Button search) {
+        captureDraft();
+        String query = draft.trim();
+        Bitmap photo = cameraPreview;
+        Uri uri = attachmentUri;
+        boolean audio = attachmentLabel == R.string.audio_selected;
+        boolean ingredients = ingredientMode;
+        String language = Preferences.load(store).language;
+        if (query.isEmpty() && photo == null && uri == null) {
+            showFeedback(R.string.discovery_input_required);
+            return;
+        }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(input.getWindowToken(), 0);
+        ScrollView origin = screen;
+        search.setEnabled(false);
+        showFeedback(R.string.searching);
+        ApiClient.WORKER.execute(() -> {
+            ApiClient.Upload upload;
+            try {
+                upload = audio ? MediaUpload.audio(getContentResolver(), uri)
+                    : (photo != null || uri != null ? MediaUpload.photo(getContentResolver(), uri, photo) : null);
+            } catch (Exception error) {
+                runOnUiThread(() -> discoveryFailed(origin, search, R.string.upload_invalid));
+                return;
+            }
+            try {
+                String userId = Preferences.sync(api, store);
+                JSONObject result = api.discover(ingredients, query, userId, language, upload);
+                runOnUiThread(() -> {
+                    if (active(origin)) {
+                        liveResults = result;
+                        resetRecipe();
+                        render(Page.RESULTS);
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> discoveryFailed(origin, search, apiError(error)));
+            }
+        });
+    }
+
+    private void discoveryFailed(ScrollView origin, Button search, int message) {
+        if (active(origin)) {
+            search.setEnabled(true);
+            showFeedback(message);
+        }
+    }
+
+    private boolean active(ScrollView origin) {
+        return !isDestroyed() && !isFinishing() && screen == origin;
+    }
+
+    private void resetRecipe() {
+        recipeIndex = 0;
+        liveDetail = null;
+        activeRecipe = null;
+        personalizedDetail = null;
+        personalizedRecipe = null;
+        clearCooking();
+    }
+
+    private void clearCooking() {
+        CookingBundle.discard(downloadedAudio);
+        downloadedAudio = null;
+        cookingLanguage = null;
+        cookingDetail = null;
+        cookingRecipe = null;
+        cookingNotice = 0;
+        deadlines = null;
+        stepIndex = 0;
     }
 
     private void captureDraft() {
@@ -278,12 +506,110 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private void showResults() {
+        if (liveResults != null) {
+            showLiveResults();
+            return;
+        }
         LinearLayout content = page(R.string.results_title, this::goBack);
         TextView notice = text(getString(R.string.results_notice), LABEL);
         notice.setTextColor(getColor(R.color.app_secondary));
         content.addView(notice);
         resultCard(content, 0, ingredientMode ? R.string.cook_now : R.string.curated_example);
         resultCard(content, 1, ingredientMode ? R.string.upgrade : R.string.unverified_example);
+    }
+
+    private void showLiveResults() {
+        LinearLayout content = page(R.string.live_results, this::goBack);
+        appBarTitle(getString(R.string.discover));
+        attachFeedback(content);
+        if (ingredientMode) {
+            JSONArray ready = liveResults.optJSONArray("immediately_cookable");
+            JSONArray upgrades = liveResults.optJSONArray("upgrade_suggestions");
+            if (!showLiveGroup(content, ready, R.string.cook_now)
+                && (upgrades == null || upgrades.length() == 0)) {
+                content.addView(text(getString(R.string.no_matches), BODY));
+            }
+            showLiveGroup(content, upgrades, R.string.upgrade_matches);
+            String unmatched = RecipePayload.items(liveResults.optJSONArray("unmatched_tokens"));
+            if (!unmatched.isEmpty()) {
+                content.addView(text(getString(R.string.unmatched_tokens, unmatched), LABEL));
+            }
+        } else {
+            JSONObject recipe = liveResults.optJSONObject("recipe");
+            if (recipe == null) {
+                content.addView(text(getString(R.string.no_matches), BODY));
+            } else {
+                liveCard(content, recipe, liveResults.optBoolean("show_caution_banner"));
+            }
+        }
+    }
+
+    private boolean showLiveGroup(LinearLayout content, JSONArray recipes, int title) {
+        if (recipes == null || recipes.length() == 0) {
+            return false;
+        }
+        LinearLayout group = group(content, title);
+        for (int i = 0; i < recipes.length(); i++) {
+            JSONObject recipe = recipes.optJSONObject(i);
+            if (recipe != null) {
+                liveCard(group, recipe, false);
+            }
+        }
+        return true;
+    }
+
+    private void liveCard(LinearLayout parent, JSONObject model, boolean wrapperCaution) {
+        boolean caution = wrapperCaution || RecipePayload.caution(model);
+        String title = model.optString("title");
+        LinearLayout card = panel(parent, title, caution ? R.color.app_warning : R.color.app_panel,
+            caution ? R.color.app_on_warning : R.color.app_ink);
+        if (caution) {
+            card.addView(text(getString(R.string.unverified_body), LABEL));
+        }
+        String missing = RecipePayload.items(model.optJSONArray("missing_ingredients"));
+        if (!missing.isEmpty()) {
+            card.addView(text(getString(R.string.missing_ingredient, missing), LABEL));
+        }
+        card.addView(text(getString(R.string.recipe_minutes, RecipePayload.minutes(model)), LABEL));
+        Button open = addButton(card, R.string.view_recipe);
+        open.setText(getString(R.string.view_recipe, title));
+        open.setOnClickListener(view -> fetchRecipe(model.optLong("id"), caution, open));
+    }
+
+    private void showDirectRecipe(long id) {
+        LinearLayout content = page(R.string.recipe_ideas, this::finish);
+        attachFeedback(content);
+        Button retry = addButton(content, R.string.retry);
+        retry.setOnClickListener(view -> fetchRecipe(id, false, retry));
+        fetchRecipe(id, false, retry);
+    }
+
+    private void fetchRecipe(long id, boolean caution, Button control) {
+        ScrollView origin = screen;
+        control.setEnabled(false);
+        showFeedback(R.string.loading_recipes);
+        ApiClient.WORKER.execute(() -> {
+            try {
+                JSONObject detail = api.recipe(id, Preferences.sync(api, store));
+                if (caution) {
+                    detail.put("show_caution_banner", true);
+                }
+                PreviewCatalog.Recipe parsed = RecipePayload.detail(detail);
+                runOnUiThread(() -> {
+                    if (active(origin)) {
+                        if (liveDetail == null || liveDetail.optLong("id") != id) {
+                            resetRecipe();
+                        }
+                        liveDetail = detail;
+                        activeRecipe = parsed;
+                        store.edit().putLong(LAST_RECIPE, id).apply();
+                        render(Page.RECIPE);
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> discoveryFailed(origin, control, apiError(error)));
+            }
+        });
     }
 
     private void resultCard(LinearLayout content, int index, int label) {
@@ -313,33 +639,241 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private PreviewCatalog.Recipe recipe() {
-        return PreviewCatalog.recipe(ingredientMode, recipeIndex);
+        if ((currentPage == Page.COOKING || currentPage == Page.FINISHED) && cookingRecipe != null) {
+            return cookingRecipe;
+        }
+        if (personalizedRecipe != null) {
+            return personalizedRecipe;
+        }
+        return activeRecipe == null ? PreviewCatalog.recipe(ingredientMode, recipeIndex) : activeRecipe;
     }
 
     private void showRecipe() {
         PreviewCatalog.Recipe recipe = recipe();
-        LinearLayout content = page(recipe.title(), this::goBack);
+        LinearLayout content = editorialPage(recipe.title(), this::goBack);
+        appBarTitle(getString(R.string.recipe));
         addCaution(content, recipe);
-        LinearLayout ingredients = group(content, R.string.recipe_ingredients);
-        for (String ingredient : recipe.ingredients()) {
-            ingredients.addView(text(ingredient, BODY));
+        int photo = liveDetail == null
+            ? (recipe == PreviewCatalog.KHICHDI ? R.drawable.moong_dal_khichdi : 0)
+            : RecipePayload.photo(liveDetail);
+        if (photo != 0) {
+            foodPhoto(content, photo);
+        }
+        if (liveDetail != null) {
+            String meta = getString(R.string.recipe_minutes, RecipePayload.minutes(liveDetail));
+            if (!liveDetail.isNull("est_cost_inr")) {
+                meta += getString(R.string.recipe_cost, liveDetail.optDouble("est_cost_inr"));
+            }
+            TextView details = text(recipe.verified() ? getString(R.string.recipe_meta,
+                getString(R.string.verified_recipe), meta) : meta, LABEL);
+            details.setTextColor(getColor(R.color.app_secondary));
+            details.setPadding(0, dp(10), 0, 0);
+            content.addView(details);
+        }
+        boolean blocked = liveDetail != null && RecipePayload.blocked(liveDetail);
+        if (blocked) {
+            panel(content, getString(R.string.safety_blocked), R.color.app_warning, R.color.app_on_warning)
+                .addView(text(getString(R.string.safety_blocked_description), BODY));
+        }
+        LinearLayout ingredients = group(content, personalizedRecipe == null
+            ? R.string.recipe_ingredients : R.string.original_ingredients);
+        JSONArray ingredientDetails = liveDetail == null ? null : liveDetail.optJSONArray("ingredients");
+        if (ingredientDetails == null) {
+            for (String ingredient : recipe.ingredients()) {
+                recipeLine(ingredients, ingredient);
+            }
+        } else {
+            for (int index = 0; index < ingredientDetails.length(); index++) {
+                JSONObject ingredient = ingredientDetails.optJSONObject(index);
+                if (ingredient != null) {
+                    ingredientLine(ingredients, ingredient.optString("name"),
+                        ingredient.optString("quantity", "").trim());
+                }
+            }
         }
         if (recipe.sampleSwap() != null) {
             panel(content, getString(R.string.sample_swap), R.color.app_primary_container, R.color.app_ink)
                 .addView(text(recipe.sampleSwap(), BODY));
         }
+        if (personalizedDetail != null) {
+            LinearLayout changes = panel(content, getString(R.string.personalized_changes),
+                R.color.app_primary_container, R.color.app_ink);
+            changes.addView(text(personalizedDetail.optString("tweak_summary"), BODY));
+            JSONArray swaps = personalizedDetail.optJSONArray("swaps");
+            if (swaps != null) {
+                for (int i = 0; i < swaps.length(); i++) {
+                    JSONObject swap = swaps.optJSONObject(i);
+                    if (swap != null) {
+                        changes.addView(text(getString(R.string.swap_item, swap.optString("original"),
+                            swap.optString("replacement")), LABEL));
+                    }
+                }
+            }
+        }
         LinearLayout steps = group(content, R.string.recipe_steps);
         for (int i = 0; i < recipe.steps().length; i++) {
-            steps.addView(text(getString(R.string.step_preview, i + 1, recipe.steps()[i].title()), BODY));
+            PreviewCatalog.Step step = recipe.steps()[i];
+            recipeLine(steps, getString(R.string.step_preview, i + 1,
+                step.title().isEmpty() ? step.instruction() : step.title()));
         }
+        LinearLayout actions = actionArea();
+        attachFeedback(actions);
         int action = deadlines == null ? R.string.start_cooking : R.string.resume_cooking;
-        addButton(actionArea(), action, true).setOnClickListener(view -> {
-            if (deadlines == null) {
-                deadlines = new long[recipe.steps().length];
-                stepIndex = 0;
+        Button start = addButton(actions, action, true);
+        start.setEnabled(!blocked && recipe.steps().length > 0);
+        start.setOnClickListener(view -> prepareCooking(start));
+        Preferences preferences = Preferences.load(store);
+        if (!blocked && liveDetail != null && deadlines == null
+            && (!"none".equals(preferences.goal) || preferences.spice != 3 || preferences.sweetness != 3)) {
+            Button variant = addButton(actions, personalizedDetail == null
+                ? R.string.personalize_recipe : R.string.use_original_recipe);
+            variant.setOnClickListener(view -> {
+                if (!start.isEnabled()) {
+                    return;
+                }
+                if (personalizedDetail == null) {
+                    personalize(preferences, variant, start);
+                } else {
+                    personalizedDetail = null;
+                    personalizedRecipe = null;
+                    render(Page.RECIPE);
+                }
+            });
+        }
+    }
+
+    private void recipeLine(LinearLayout section, String label) {
+        rowDivider(section);
+        TextView line = text(label, BODY);
+        line.setPadding(0, dp(9), 0, dp(9));
+        section.addView(line);
+    }
+
+    private void ingredientLine(LinearLayout section, String name, String quantity) {
+        if (quantity.isEmpty()) {
+            recipeLine(section, name);
+            return;
+        }
+        rowDivider(section);
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(9), 0, dp(9));
+        TextView label = text(name, BODY);
+        TextView amount = text(quantity, LABEL);
+        amount.setTextColor(getColor(R.color.app_secondary));
+        amount.setGravity(Gravity.END);
+        amount.setPaddingRelative(dp(10), 0, 0, 0);
+        row.addView(label, new LinearLayout.LayoutParams(0, -2, 3));
+        row.addView(amount, new LinearLayout.LayoutParams(0, -2, 2));
+        section.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void rowDivider(LinearLayout section) {
+        View divider = new View(this);
+        divider.setBackgroundColor(getColor(R.color.app_divider));
+        section.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
+    }
+
+    private void personalize(Preferences preferences, Button variant, Button start) {
+        ScrollView origin = screen;
+        JSONObject original = liveDetail;
+        variant.setEnabled(false);
+        start.setEnabled(false);
+        showFeedback(R.string.personalizing);
+        ApiClient.WORKER.execute(() -> {
+            try {
+                long id = original.getLong("id");
+                JSONObject result = api.personalize(id, Preferences.sync(api, store), preferences);
+                if (result.getLong("recipe_id") != id || !result.optBoolean("stage1_passed")
+                    || !result.optBoolean("swap_validation_passed")) {
+                    runOnUiThread(() -> {
+                        if (active(origin)) {
+                            variant.setEnabled(true);
+                            start.setEnabled(true);
+                            showFeedback(R.string.personalization_rejected);
+                        }
+                    });
+                    return;
+                }
+                JSONObject adapted = new JSONObject(original.toString())
+                    .put("steps", result.getJSONArray("steps"))
+                    .put("swaps", result.optJSONArray("swaps"))
+                    .put("tweak_summary", result.optString("tweak_summary"))
+                    .put("show_caution_banner", RecipePayload.caution(original) || RecipePayload.caution(result));
+                PreviewCatalog.Recipe parsed = RecipePayload.detail(adapted);
+                if (parsed.steps().length == 0) {
+                    throw new org.json.JSONException("Personalized recipe is missing directions.");
+                }
+                runOnUiThread(() -> {
+                    if (active(origin)) {
+                        personalizedDetail = adapted;
+                        personalizedRecipe = parsed;
+                        render(Page.RECIPE);
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (active(origin)) {
+                        variant.setEnabled(true);
+                        start.setEnabled(!(error instanceof ApiClient.HttpError http) || http.status != 403);
+                        showFeedback(apiError(error));
+                    }
+                });
             }
-            render(Page.COOKING);
         });
+    }
+
+    private void prepareCooking(Button start) {
+        if (deadlines != null) {
+            render(Page.COOKING);
+            return;
+        }
+        if (liveDetail == null || personalizedDetail != null) {
+            startSession(personalizedRecipe == null ? 0 : R.string.personalized_local_audio);
+            return;
+        }
+        ScrollView origin = screen;
+        JSONObject original = liveDetail;
+        String language = Preferences.load(store).language;
+        start.setEnabled(false);
+        showFeedback(R.string.prefetch_loading);
+        ApiClient.WORKER.execute(() -> {
+            try {
+                JSONObject response = api.prefetch(original.getLong("id"), Preferences.sync(api, store), language);
+                CookingBundle bundle = CookingBundle.download(original, response, getCacheDir());
+                PreviewCatalog.Recipe parsed = RecipePayload.detail(bundle.recipe());
+                runOnUiThread(() -> {
+                    if (active(origin)) {
+                        CookingBundle.discard(downloadedAudio);
+                        cookingDetail = bundle.recipe();
+                        cookingRecipe = parsed;
+                        downloadedAudio = bundle.audioPaths();
+                        cookingLanguage = language;
+                        startSession(R.string.prefetch_ready);
+                    } else {
+                        CookingBundle.discard(bundle.audioPaths());
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (active(origin)) {
+                        if (error instanceof ApiClient.HttpError http && http.status == 403) {
+                            showFeedback(R.string.safety_blocked);
+                        } else {
+                            startSession(R.string.prefetch_unavailable);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void startSession(int notice) {
+        PreviewCatalog.Recipe prepared = cookingRecipe == null ? recipe() : cookingRecipe;
+        deadlines = new long[prepared.steps().length];
+        stepIndex = 0;
+        cookingNotice = notice;
+        render(Page.COOKING);
     }
 
     private void addCaution(LinearLayout parent, PreviewCatalog.Recipe recipe) {
@@ -356,37 +890,71 @@ public final class DiscoveryActivity extends AppActivity {
         PreviewCatalog.Recipe recipe = recipe();
         PreviewCatalog.Step step = recipe.steps()[stepIndex];
         LinearLayout content = page(getString(R.string.step_count, stepIndex + 1, recipe.steps().length), this::goBack);
-        ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(recipe.steps().length);
-        progress.setProgress(stepIndex + 1);
-        progress.setProgressTintList(ColorStateList.valueOf(getColor(R.color.app_primary)));
-        progress.setProgressBackgroundTintList(ColorStateList.valueOf(getColor(R.color.app_divider)));
-        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        content.addView(progress, new LinearLayout.LayoutParams(-1, dp(8)));
+        appBarTitle(recipe.title());
+        stepProgress(content, stepIndex + 1, recipe.steps().length);
         addCaution(content, recipe);
-        TextView instructionTitle = heading(step.title(), TITLE);
-        instructionTitle.setPadding(0, dp(24), 0, dp(4));
-        content.addView(instructionTitle);
-        content.addView(text(step.instruction(), TITLE));
-        addButton(content, R.string.read_step).setOnClickListener(view -> readAloud(step.instruction()));
+        stepContent = new LinearLayout(this);
+        stepContent.setOrientation(LinearLayout.VERTICAL);
+        stepContent.setPadding(0, dp(20), 0, 0);
+        stepContent.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        content.addView(stepContent);
+        TextView instruction = text(step.instruction(), 22);
+        instruction.setLineSpacing(dp(4), 1);
+        if (!step.title().isEmpty()) {
+            TextView instructionTitle = heading(step.title(), 26);
+            instructionTitle.setTypeface(android.graphics.Typeface.create("serif", android.graphics.Typeface.NORMAL));
+            instructionTitle.setPadding(0, 0, 0, dp(6));
+            stepContent.addView(instructionTitle);
+        }
+        stepContent.addView(instruction);
+        Button read = addButton(content, R.string.read_step);
+        leadingIcon(read, R.drawable.ic_speaker);
+        read.setOnClickListener(view -> readAloud(step.instruction()));
+        if (cookingNotice != 0) {
+            TextView notice = text(getString(cookingNotice), LABEL);
+            notice.setPadding(0, dp(8), 0, dp(4));
+            notice.setTextColor(getColor(R.color.app_secondary));
+            content.addView(notice);
+        }
         attachFeedback(content);
         if (step.timerSeconds() > 0) {
             LinearLayout timer = panel(content, getString(R.string.timer_title),
                 R.color.app_primary_container, R.color.app_ink);
-            timerText = text("", TIMER);
+            timerText = text("", 52);
+            timerText.setTypeface(android.graphics.Typeface.create("serif", android.graphics.Typeface.NORMAL));
+            timerText.setTextColor(getColor(R.color.app_primary));
             timerText.setFontFeatureSettings("tnum");
             timer.addView(timerText);
-            timerButton = addButton(timer, R.string.timer_start);
+            timerButton = button(getString(R.string.timer_start), true);
             timerButton.setOnClickListener(view -> {
-                deadlines[stepIndex] = SystemClock.elapsedRealtime() + step.timerSeconds() * 1000L;
+                long now = SystemClock.elapsedRealtime();
+                long deadline = deadlines[stepIndex];
+                if (deadline > now) {
+                    deadlines[stepIndex] = now - deadline;
+                } else {
+                    long duration = deadline < 0 ? -deadline : step.timerSeconds() * 1000L;
+                    deadlines[stepIndex] = now + duration;
+                }
                 updateTimer();
             });
-            addButton(timer, R.string.timer_reset).setOnClickListener(view -> {
+            Button reset = button(getString(R.string.timer_reset), false);
+            reset.setOnClickListener(view -> {
                 deadlines[stepIndex] = 0;
                 updateTimer();
             });
+            actionPair(timer, timerButton, reset);
         }
         boolean last = stepIndex == recipe.steps().length - 1;
+        if (!last) {
+            PreviewCatalog.Step nextStep = recipe.steps()[stepIndex + 1];
+            TextView nextPreview = text(getString(R.string.up_next,
+                nextStep.title().isEmpty() ? nextStep.instruction() : nextStep.title()), LABEL);
+            nextPreview.setMaxLines(2);
+            nextPreview.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            nextPreview.setTextColor(getColor(R.color.app_secondary));
+            nextPreview.setPadding(0, dp(20), 0, 0);
+            content.addView(nextPreview);
+        }
         Button next = button(getString(last ? R.string.finish_cooking : R.string.next_step), true);
         next.setOnClickListener(view -> {
                 if (last) {
@@ -394,14 +962,14 @@ public final class DiscoveryActivity extends AppActivity {
                     render(Page.FINISHED);
                 } else {
                     stepIndex++;
-                    render(Page.COOKING);
+                    render(Page.COOKING, 1);
                 }
             });
         Button previous = button(getString(R.string.previous_step), false);
         previous.setEnabled(stepIndex > 0);
         previous.setOnClickListener(view -> {
             stepIndex--;
-            render(Page.COOKING);
+            render(Page.COOKING, -1);
         });
         actionPair(actionArea(), previous, next);
         updateTimer();
@@ -414,15 +982,17 @@ public final class DiscoveryActivity extends AppActivity {
         }
         long deadline = deadlines[stepIndex];
         long millis = Math.max(0, deadline - SystemClock.elapsedRealtime());
-        long seconds = deadline == 0 ? recipe().steps()[stepIndex].timerSeconds() : (millis + 999) / 1000;
+        long remaining = deadline < 0 ? -deadline : millis;
+        long seconds = deadline == 0 ? recipe().steps()[stepIndex].timerSeconds() : (remaining + 999) / 1000;
         timerText.setText(seconds == 0 ? getString(R.string.timer_done)
             : getString(R.string.timer_time, seconds / 60, seconds % 60));
         int label = R.string.timer_start;
-        if (deadline != 0) {
-            label = millis > 0 ? R.string.timer_running : R.string.timer_restart;
+        if (deadline < 0) {
+            label = R.string.timer_resume;
+        } else if (deadline != 0) {
+            label = millis > 0 ? R.string.timer_pause : R.string.timer_restart;
         }
         timerButton.setText(label);
-        timerButton.setEnabled(millis == 0);
         if (millis > 0) {
             handler.postDelayed(timerTick, (millis - 1) % 1000 + 1);
         }
@@ -436,6 +1006,16 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private void readAloud(String instruction) {
+        String clip = downloadedAudio != null && stepIndex < downloadedAudio.length
+            ? downloadedAudio[stepIndex] : null;
+        if (clip != null && new File(clip).isFile()) {
+            playDownloaded(clip);
+            return;
+        }
+        if (cookingLanguage != null && !"en".equals(cookingLanguage)) {
+            showFeedback(R.string.downloaded_audio_unavailable);
+            return;
+        }
         if (speechReady) {
             speak(instruction);
             return;
@@ -444,6 +1024,43 @@ public final class DiscoveryActivity extends AppActivity {
         if (speech == null) {
             showFeedback(R.string.speech_loading);
             speech = new TextToSpeech(this, status -> handler.post(() -> configureSpeech(status)));
+        }
+    }
+
+    private void playDownloaded(String clip) {
+        stopSpeech();
+        MediaPlayer playback = new MediaPlayer();
+        player = playback;
+        try (var audio = new FileInputStream(clip)) {
+            playback.setDataSource(audio.getFD());
+            playback.setOnPreparedListener(ready -> {
+                if (player == ready) {
+                    ready.start();
+                }
+            });
+            playback.setOnCompletionListener(finished -> {
+                if (player == finished) {
+                    stopPlayback();
+                }
+            });
+            playback.setOnErrorListener((failed, what, extra) -> {
+                if (player == failed) {
+                    stopPlayback();
+                    showFeedback(R.string.downloaded_audio_unavailable);
+                }
+                return true;
+            });
+            playback.prepareAsync();
+        } catch (java.io.IOException | IllegalArgumentException | IllegalStateException error) {
+            stopPlayback();
+            showFeedback(R.string.downloaded_audio_unavailable);
+        }
+    }
+
+    private void stopPlayback() {
+        if (player != null) {
+            player.release();
+            player = null;
         }
     }
 
@@ -503,6 +1120,7 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private void stopSpeech() {
+        stopPlayback();
         pendingSpeech = null;
         if (speechReady) {
             speech.stop();

@@ -3,7 +3,7 @@ plugins {
 }
 
 def apiBaseUrl = providers.gradleProperty('aaharApiBaseUrl')
-    .orElse('http://10.0.2.2:8000')
+    .orElse('https://aahar-saathi.vercel.app')
     .get()
     .trim()
     .replaceAll('/+$', '')
@@ -22,8 +22,8 @@ android {
         applicationId 'org.aaharsaathi.android'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '0.1.0'
+        versionCode 4
+        versionName '0.2.2'
         buildConfigField 'String', 'API_BASE_URL', groovy.json.JsonOutput.toJson(apiBaseUrl)
     }
 

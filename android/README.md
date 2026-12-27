@@ -11,16 +11,16 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Verify onboarding and API access
 
-1. Start FastAPI from the repo's `backend/` directory with `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` in an environment with the backend requirements installed.
-2. Launch the debug app in an Android emulator and save a preference profile. Reopen the app and tap **Edit preferences** to verify the saved selections.
-3. Open **Settings** from the home screen and tap **Check backend connection**. The default emulator URL is `http://10.0.2.2:8000`, and the check calls `GET /health`.
-4. To use a different backend, append `-PaaharApiBaseUrl=https://YOUR_BACKEND_HOST` to the build command. For a USB-connected Android device running against localhost, use `adb reverse tcp:8000 tcp:8000` and build with `-PaaharApiBaseUrl=http://127.0.0.1:8000`.
+1. Install the APK on a device or emulator. The default backend is [the hosted AaharSaathi API](https://aahar-saathi.vercel.app/).
+2. Complete onboarding, then open **Profile → Check backend connection**. The check verifies API health, syncs the local preference profile, and reads it back.
+3. For local development, configure `backend/.env` using `backend/.env.example` and start FastAPI on port 8000. Override the Android URL with `-PaaharApiBaseUrl=http://10.0.2.2:8000` for the emulator. On a USB-connected device, use `adb reverse tcp:8000 tcp:8000` and build with `-PaaharApiBaseUrl=http://127.0.0.1:8000`.
 
-The profile saves on the device. Server sync depends on the planned preferences endpoint. The specification leaves the ten language codes open. The picker uses two-letter codes and defaults to Hindi, matching the existing database default. Confirm the final list with the backend team before discovery and translation integration.
+The app saves preferences on the device, then syncs them to FastAPI using a per-install identifier. Recipe requests retry pending saves before requesting filtered results. Server credentials belong in the backend environment.
 
-## Walk through the local preview
+## Walk through discovery and cooking
 
-1. Open **Identify a dish** or **Cook with ingredients**. Type, use the example text, or attach media using the system camera, photo picker, or audio recorder/file picker. Attachments stay local.
-2. Tap **Show sample results**. Both modes use bundled examples. The dish results show an unverified recipe. Ingredient results show **Cook now** and a recipe that needs lemon. The examples are fixed and do not use your input or dietary profile to generate results.
-3. Open a recipe and tap **Start cooking**. On the second step, start its timer, navigate to another step, then return to verify the countdown continued. Switch on airplane mode and use **Previous** and **Next step** again.
-4. Tap **Read step aloud**. The preview requires an installed offline English voice. Sarvam translation, audio prefetch, wake-word routing, and live cooking Q&A are pending integration.
+1. Tap **Discover** and choose **Identify a dish** or **Cook with ingredients**. Use the example text or attach media through the camera, photo picker, or audio picker. **Scan dish** and **Scan fridge** open the corresponding camera flow directly.
+2. Tap **Find recipes** to call the selected discovery route. For ingredient matches, **Cook now** and **Needs more ingredients** are separate lists. **Open offline preview** uses labeled bundled examples when you need to test without a backend.
+3. Open a recipe and tap **Start cooking** to download translated directions and step narration in your chosen language. Navigation, playback, and timers use the downloaded data during the session. If the download fails, the app opens the original steps with optional on-device English narration.
+4. Set a health goal or adjust the taste controls to expose **Personalize recipe**. The app shows accepted swaps and uses the adapted English steps with device narration. The current prefetch endpoint serves the original recipe.
+5. **Hey Anjali** opens voice-note discovery. Wake-word detection and live cooking voice commands await backend routing.

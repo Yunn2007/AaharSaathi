@@ -1,6 +1,7 @@
 package org.aaharsaathi.android;
 
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -17,31 +18,30 @@ import android.widget.TextView;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
-import java.io.IOException;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.ArrayList;
+import java.util.List;
 
-import org.json.JSONException;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class MainActivity extends AppActivity {
     private static final String DRAFT = "preference_draft";
 
     private static final String[] DIET_CODES = {"vegetarian", "vegan", "jain", "eggetarian"};
     private static final String[] DIET_LABELS = {"Vegetarian", "Vegan", "Jain", "Eggetarian"};
-    private static final String[] ALLERGEN_CODES = {"peanuts", "tree_nuts", "dairy", "gluten", "soy", "eggs"};
-    private static final String[] ALLERGEN_LABELS = {"Peanuts", "Tree nuts", "Dairy", "Gluten", "Soy", "Eggs"};
+    private static final String[] ALLERGEN_CODES = {"peanuts", "tree_nuts", "dairy", "gluten", "soy", "eggs", "fish", "sesame"};
+    private static final String[] ALLERGEN_LABELS = {"Peanuts", "Tree nuts", "Dairy", "Gluten", "Soy", "Eggs", "Fish", "Sesame"};
     private static final String[] GOAL_CODES = {"none", "high_protein", "low_oil", "diabetic_friendly", "low_calorie"};
     private static final String[] GOAL_LABELS = {"No specific goal", "High protein", "Low oil",
         "Diabetic friendly", "Low calorie"};
-    private static final String[] LANGUAGE_CODES = {"hi", "bn", "gu", "kn", "ml", "mr", "or", "pa", "ta", "te"};
-    private static final String[] LANGUAGE_LABELS = {"Hindi", "Bengali", "Gujarati", "Kannada",
+    private static final String[] LANGUAGE_CODES = {"hi", "en", "bn", "gu", "kn", "ml", "mr", "or", "pa", "ta", "te"};
+    private static final String[] LANGUAGE_LABELS = {"Hindi", "English (India)", "Bengali", "Gujarati", "Kannada",
         "Malayalam", "Marathi", "Odia", "Punjabi", "Tamil", "Telugu"};
 
-    private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final ApiClient api = new ApiClient(BuildConfig.API_BASE_URL);
     private SharedPreferences store;
     private Map<String, CheckBox> diets;
@@ -57,7 +57,7 @@ public final class MainActivity extends AppActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        store = getSharedPreferences("cooking_preferences", MODE_PRIVATE);
+        store = getSharedPreferences(Preferences.STORE, MODE_PRIVATE);
         Bundle draft = state == null ? null : state.getBundle(DRAFT);
         if (draft != null) {
             showPreferences(Preferences.fromBundle(draft));
@@ -77,12 +77,6 @@ public final class MainActivity extends AppActivity {
             state.putBundle(DRAFT, readForm().toBundle());
         }
         state.putBoolean("settings", showingSettings);
-    }
-
-    @Override
-    protected void onDestroy() {
-        network.shutdownNow();
-        super.onDestroy();
     }
 
     private void showPreferences(Preferences initial) {
@@ -110,6 +104,7 @@ public final class MainActivity extends AppActivity {
             preferences.save(store);
             if (onboarded) {
                 showSettings();
+                syncProfile();
             } else {
                 showHome();
             }
@@ -128,12 +123,153 @@ public final class MainActivity extends AppActivity {
         editing = false;
         showingSettings = false;
         registerSecondaryBack(false);
-        LinearLayout content = page(R.string.home_title);
-        choice(content, R.string.mode_ingredients, R.string.ingredients_intro,
-            R.drawable.ic_ingredients, true, () -> openDiscovery(true));
-        choice(content, R.string.mode_dish, R.string.dish_intro,
-            R.drawable.ic_dish, false, () -> openDiscovery(false));
-        addButton(actionArea(), R.string.settings).setOnClickListener(view -> showSettings());
+        Preferences preferences = Preferences.load(store);
+        String languageName = LANGUAGE_LABELS[indexOf(LANGUAGE_CODES, preferences.language)];
+        LinearLayout content = homePage(languageName, preferences.language, () -> chooseLanguage(preferences));
+        kitchenHero(content, () -> openDiscovery(true));
+        actionPair(content,
+            choice(R.string.scan_dish, R.string.scan_dish_note, R.drawable.ic_dish, R.color.app_primary_container,
+                () -> openDiscovery(false, DiscoveryActivity.TAKE_PHOTO)),
+            choice(R.string.scan_fridge, R.string.scan_fridge_note, R.drawable.ic_fridge, R.color.app_clay,
+                () -> openDiscovery(true, DiscoveryActivity.TAKE_PHOTO)));
+        Button voice = choice(R.string.hey_anjali, R.string.voice_discovery_note, R.drawable.ic_mic, R.color.app_panel,
+            () -> openDiscovery(true, DiscoveryActivity.VOICE_PICKER));
+        LinearLayout.LayoutParams voiceSpace = new LinearLayout.LayoutParams(-1, -2);
+        voiceSpace.topMargin = dp(10);
+        content.addView(voice, voiceSpace);
+
+        List<String> labels = new ArrayList<>();
+        for (int i = 0; i < DIET_CODES.length; i++) {
+            if (preferences.diets.contains(DIET_CODES[i])) {
+                labels.add(DIET_LABELS[i]);
+            }
+        }
+        if (!"none".equals(preferences.goal)) {
+            labels.add(GOAL_LABELS[indexOf(GOAL_CODES, preferences.goal)]);
+        }
+        Button preferencesButton = button(labels.isEmpty() ? getString(R.string.edit) : String.join(" · ", labels), false);
+        preferencesButton.setOnClickListener(view -> showPreferences(preferences));
+        leadingIcon(preferencesButton, R.drawable.ic_settings);
+        LinearLayout.LayoutParams preferencesSpace = new LinearLayout.LayoutParams(-2, -2);
+        preferencesSpace.topMargin = dp(12);
+        content.addView(preferencesButton, preferencesSpace);
+        LinearLayout ideas = group(content, R.string.recipe_ideas);
+        loadIdeas(ideas);
+        navigation(actionArea(), new int[]{R.string.home, R.string.discover, R.string.cook, R.string.profile},
+            new int[]{R.drawable.ic_home, R.drawable.ic_search, R.drawable.ic_dish, R.drawable.ic_profile},
+            0, new Runnable[]{() -> screen.smoothScrollTo(0, 0), () -> openDiscovery(true),
+                () -> openLastRecipe(ideas), this::showSettings});
+    }
+
+    private void openLastRecipe(LinearLayout ideas) {
+        long id = store.getLong(DiscoveryActivity.LAST_RECIPE, 0);
+        if (id > 0) {
+            openRecipe(id);
+        } else {
+            screen.smoothScrollTo(0, ideas.getTop());
+        }
+    }
+
+    private void chooseLanguage(Preferences preferences) {
+        new AlertDialog.Builder(this).setTitle(R.string.language)
+            .setSingleChoiceItems(LANGUAGE_LABELS, indexOf(LANGUAGE_CODES, preferences.language), (dialog, item) -> {
+                new Preferences(preferences.diets, preferences.allergens, preferences.goal, preferences.spice,
+                    preferences.sweetness, LANGUAGE_CODES[item]).save(store);
+                dialog.dismiss();
+                showHome();
+            }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private void loadIdeas(LinearLayout parent) {
+        ScrollView origin = screen;
+        parent.addView(text(getString(R.string.loading_recipes), LABEL));
+        ApiClient.WORKER.execute(() -> {
+            List<JSONObject> recipes = new ArrayList<>();
+            boolean fixture = false;
+            try {
+                String userId = Preferences.sync(api, store);
+                fixture = "local-fixture".equals(api.health().optString("environment"));
+                for (String name : new String[]{"Kanda Poha", "Moong Dal Khichdi"}) {
+                    JSONArray matches = api.search(name, userId, 4, true).getJSONArray("results");
+                    for (int i = 0; i < matches.length(); i++) {
+                        JSONObject recipe = matches.getJSONObject(i);
+                        if (name.equalsIgnoreCase(recipe.getString("title"))) {
+                            recipes.add(recipe);
+                            break;
+                        }
+                    }
+                }
+                boolean local = fixture;
+                runOnUiThread(() -> displayIdeas(parent, origin, recipes, local));
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && screen == origin) {
+                        parent.removeViews(1, parent.getChildCount() - 1);
+                        parent.addView(text(getString(apiError(error)), LABEL));
+                        addButton(parent, R.string.retry).setOnClickListener(view -> showHome());
+                        addButton(parent, R.string.offline_preview).setOnClickListener(view -> openRecipe(0));
+                    }
+                });
+            }
+        });
+    }
+
+    private void displayIdeas(LinearLayout parent, ScrollView origin, List<JSONObject> recipes, boolean fixture) {
+        if (isDestroyed() || screen != origin) {
+            return;
+        }
+        parent.removeViews(1, parent.getChildCount() - 1);
+        if (fixture) {
+            parent.addView(text(getString(R.string.local_catalog), LABEL));
+        }
+        if (recipes.isEmpty()) {
+            parent.addView(text(getString(R.string.no_recipe_ideas), BODY));
+        }
+        LinearLayout cards = new LinearLayout(this);
+        boolean columns = getResources().getConfiguration().screenWidthDp >= 360
+            && getResources().getConfiguration().fontScale <= 1.25f;
+        cards.setOrientation(columns ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams gridSpace = new LinearLayout.LayoutParams(-1, -2);
+        gridSpace.topMargin = dp(6);
+        parent.addView(cards, gridSpace);
+        for (JSONObject recipe : recipes) {
+            LinearLayout slot = new LinearLayout(this);
+            slot.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams space = columns ? new LinearLayout.LayoutParams(0, -2, 1)
+                : new LinearLayout.LayoutParams(-1, -2);
+            space.topMargin = dp(columns ? 0 : 10);
+            if (cards.getChildCount() > 0 && columns) {
+                space.setMarginStart(dp(12));
+            }
+            cards.addView(slot, space);
+            makeRecipeTile(slot, () -> openRecipe(recipe.optLong("id")));
+            int photo = RecipePayload.photo(recipe);
+            if (photo != 0) {
+                if (columns) {
+                    foodPhoto(slot, photo, 132, 0);
+                } else {
+                    foodPhoto(slot, photo);
+                }
+            }
+            String title = recipe.optString("title");
+            boolean caution = RecipePayload.caution(recipe);
+            TextView source = text(getString(caution ? R.string.unverified_title : R.string.verified_recipe), 12);
+            source.setTextColor(getColor(caution ? R.color.app_on_warning : R.color.app_primary));
+            source.setPaddingRelative(dp(4), dp(8), dp(4), 0);
+            slot.addView(source);
+            TextView name = text(title, 17);
+            name.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+            name.setPaddingRelative(dp(4), dp(2), dp(4), dp(4));
+            slot.addView(name);
+            String meta = getString(R.string.recipe_minutes, RecipePayload.minutes(recipe));
+            if (!recipe.isNull("est_cost_inr")) {
+                meta += getString(R.string.recipe_cost, recipe.optDouble("est_cost_inr"));
+            }
+            TextView details = text(meta, LABEL);
+            details.setTextColor(getColor(R.color.app_secondary));
+            details.setPaddingRelative(dp(4), 0, dp(4), 0);
+            slot.addView(details);
+        }
     }
 
     private void showSettings() {
@@ -189,22 +325,44 @@ public final class MainActivity extends AppActivity {
     }
 
     private void openDiscovery(boolean ingredients) {
+        openDiscovery(ingredients, 0);
+    }
+
+    private void openDiscovery(boolean ingredients, int action) {
         Intent intent = new Intent(this, DiscoveryActivity.class);
         intent.putExtra(DiscoveryActivity.EXTRA_INGREDIENT_MODE, ingredients);
+        intent.putExtra(DiscoveryActivity.EXTRA_INPUT_ACTION, action);
         startActivity(intent);
+    }
+
+    private void openRecipe(long id) {
+        Intent intent = new Intent(this, DiscoveryActivity.class);
+        intent.putExtra(DiscoveryActivity.EXTRA_RECIPE_ID, id);
+        startActivity(intent);
+    }
+
+    private void syncProfile() {
+        ApiClient.WORKER.execute(() -> {
+            try {
+                Preferences.sync(api, store);
+            } catch (Exception ignored) {
+                // The next request retries the locally saved revision.
+            }
+        });
     }
 
     private void checkBackend(ScrollView currentScreen, Button check, TextView status) {
         check.setEnabled(false);
         status.setText(R.string.checking);
-        network.execute(() -> {
+        ApiClient.WORKER.execute(() -> {
             int message = R.string.connection_failed;
             try {
-                if (api.isHealthy()) {
+                if ("ok".equals(api.health().optString("status"))) {
+                    api.preferences(Preferences.sync(api, store));
                     message = R.string.connected;
                 }
-            } catch (IOException | JSONException ignored) {
-                // The retry button stays available when the backend cannot be reached.
+            } catch (Exception error) {
+                message = apiError(error);
             }
             int result = message;
             runOnUiThread(() -> {
