@@ -1,0 +1,86 @@
+name: Apply reviewed Android snapshot
+
+on:
+  schedule:
+    - cron: '30 6 28 12 *'
+    - cron: '45 6 28 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: aaharsaathi-android-noon-20261228
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SNAPSHOT: cb21c22226721806e227dfd8639bfd850cce2a10
+      EXPECTED_TREE: 69cd3b96d2a8aac67d8b360b1ee8d71ae7147fa5
+      EXPECTED_PARENT: d81d73c752bf39cc25fd3e052645a8665b242ecb
+      TARGET: feat/android-prototype-live
+    steps:
+      - name: Verify and apply the staged snapshot
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timedelta, timezone
+          from urllib.request import Request, urlopen
+
+          def api(path, method="GET", payload=None):
+              request = Request(
+                  f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}{path}",
+                  data=None if payload is None else json.dumps(payload).encode(),
+                  method=method,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                      "Content-Type": "application/json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urlopen(request, timeout=20) as response:
+                  return json.load(response)
+
+          scheduled = os.environ["GITHUB_EVENT_NAME"] == "schedule"
+          noon = datetime(2026, 12, 28, 6, 30, tzinfo=timezone.utc)
+          if scheduled and not noon <= datetime.now(timezone.utc) < noon + timedelta(hours=4):
+              print("Outside the one-time commit window.")
+              raise SystemExit(0)
+
+          snapshot = api("/git/commits/" + os.environ["SNAPSHOT"])
+          tree = os.environ["EXPECTED_TREE"]
+          parent = os.environ["EXPECTED_PARENT"]
+          if snapshot["tree"]["sha"] != tree or [item["sha"] for item in snapshot["parents"]] != [parent]:
+              raise SystemExit("The uploaded snapshot does not match the reviewed files.")
+
+          target = "/git/ref/heads/" + os.environ["TARGET"]
+          head = api(target)["object"]["sha"]
+          if head != parent:
+              if api("/git/commits/" + head)["tree"]["sha"] == tree:
+                  print("The reviewed snapshot is already present. Nothing to do.")
+                  raise SystemExit(0)
+              raise SystemExit("The destination branch has changed. No commit was applied.")
+
+          if not scheduled:
+              print("Dry run passed: reviewed tree, parent, and destination verified.")
+              raise SystemExit(0)
+
+          commit = api("/git/commits", "POST", {
+              "message": "feat(android): refine welcome setup and recipe discovery",
+              "tree": tree,
+              "parents": [parent],
+          })
+          updated = api(target.replace("/git/ref/", "/git/refs/", 1), "PATCH", {
+              "sha": commit["sha"],
+              "force": False,
+          })
+          if updated["object"]["sha"] != commit["sha"]:
+              raise SystemExit("GitHub did not confirm the feature branch update.")
+          print("Applied Android snapshot:", commit["sha"])
+          PY
