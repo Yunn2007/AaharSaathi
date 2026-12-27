@@ -346,11 +346,57 @@ class SarvamClient:
         self,
         text: str,
         *,
-        target_language_code: str = "hi-IN",
-        speaker: str | None = None,
-    ) -> bytes:
-        """Stub for Days 3-4 text-to-speech via Bulbul."""
-        raise NotImplementedError("tts_bulbul is scheduled for Phase 3+.")
+        language_code: str = "hi-IN",
+        speaker: str = "priya",
+        model: str = "bulbul:v3",
+        output_audio_codec: str = "mp3",
+        speech_sample_rate: int = 16000,
+        pace: float = 1.0,
+        enable_preprocessing: bool = True,
+    ) -> dict[str, Any]:
+        """Synthesize speech via Sarvam Bulbul TTS (max 2,500 characters)."""
+        cleaned_text = (text or "").strip()
+        if not (1 <= len(cleaned_text) <= 2500):
+            raise ValueError(
+                f"bulbul TTS text must be between 1 and 2500 characters (got {len(cleaned_text)})."
+            )
+
+        raw_speaker = (speaker or "").strip().lower()
+        resolved_speaker = "priya" if not raw_speaker or raw_speaker == "default" else raw_speaker
+
+        endpoint = "/text-to-speech"
+        payload: dict[str, Any] = {
+            "text": cleaned_text,
+            "language_code": language_code,
+            "speaker": resolved_speaker,
+            "model": model,
+            "output_audio_codec": output_audio_codec,
+            "speech_sample_rate": speech_sample_rate,
+            "pace": pace,
+            "enable_preprocessing": enable_preprocessing,
+        }
+        data = await self._post_json(endpoint, payload)
+
+        audios = data.get("audios")
+        audio_b64: Any = None
+        if isinstance(audios, list) and audios:
+            audio_b64 = audios[0]
+
+        if not isinstance(audio_b64, str) or not audio_b64.strip():
+            raise SarvamAPIError(
+                "Sarvam TTS returned empty audios[0]",
+                status_code=200,
+                endpoint=endpoint,
+                body=_sanitize_body(str(data), self._api_key),
+            )
+
+        return {
+            "model": model,
+            "language_code": language_code,
+            "speaker": resolved_speaker,
+            "audio_format": output_audio_codec,
+            "audio_base64": audio_b64.strip(),
+        }
 
     async def route_prism(
         self,

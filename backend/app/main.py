@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.routes.cook import router as cook_router
 from app.routes.debug import router as debug_router
 from app.routes.debug_ai import router as debug_ai_router
 from app.routes.discover import router as discover_router
@@ -69,3 +70,4 @@ app.include_router(debug_ai_router)
 app.include_router(profiles_router)
 app.include_router(recipes_router)
 app.include_router(discover_router)
+app.include_router(cook_router)
