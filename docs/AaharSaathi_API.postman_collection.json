@@ -280,7 +280,7 @@
               "status": "OK",
               "code": 200,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"mode\": \"mode_a\",\n  \"source\": \"ai_fallback\",\n  \"identified_dish\": \"Goan Mushroom Xacuti\",\n  \"confidence\": 0.81,\n  \"show_caution_banner\": true,\n  \"caution_message\": \"This recipe is an AI recreation based on model knowledge without a verified curated source. Please use caution while preparing it.\",\n  \"recipe\": { \"id\": 41, \"title\": \"Goan Mushroom Xacuti\", \"is_verified\": false }\n}"
+              "body": "{\n  \"mode\": \"mode_a\",\n  \"source\": \"ai_fallback\",\n  \"identified_dish\": \"Goan Mushroom Xacuti\",\n  \"confidence\": 0.81,\n  \"pipeline\": {\n    \"vision_model\": \"qwen38-27b\",\n    \"serpapi_engine\": \"google\",\n    \"reverse_image_used\": false,\n    \"fallback_llm_used\": true,\n    \"dedupe_action\": \"inserted_new\"\n  },\n  \"show_caution_banner\": true,\n  \"caution_message\": \"This recipe is an AI recreation based on model knowledge without a verified curated source. Please use caution while preparing it.\",\n  \"recipe\": { \"id\": 41, \"title\": \"Goan Mushroom Xacuti\", \"is_verified\": false, \"diet_tags\": [] }\n}"
             }
           ]
         },

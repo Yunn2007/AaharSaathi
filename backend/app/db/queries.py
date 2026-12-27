@@ -58,6 +58,198 @@ def evaluate_recipe_safety(
     return (is_safe, missing_diet, conflicting_allergens)
 
 
+class DietaryViolationError(Exception):
+    """Raised when a recipe violates a user's Stage 1 hard diet/allergen rules."""
+
+    def __init__(
+        self,
+        *,
+        recipe_id: int | None,
+        recipe_title: str,
+        missing_diet_tags: list[str],
+        conflicting_allergens: list[str],
+    ) -> None:
+        self.recipe_id = recipe_id
+        self.recipe_title = recipe_title
+        self.missing_diet_tags = missing_diet_tags
+        self.conflicting_allergens = conflicting_allergens
+
+        reasons: list[str] = []
+        if missing_diet_tags:
+            reasons.append(f"diet_tags_missing={missing_diet_tags}")
+        if conflicting_allergens:
+            reasons.append(f"allergens={conflicting_allergens}")
+        reason_str = ", ".join(reasons)
+        self.detail = (
+            f"Recipe '{recipe_title}' violates user exclusions: {reason_str}. "
+            "LLM personalization was blocked."
+        )
+        super().__init__(self.detail)
+
+
+def assert_recipe_safe_for_user(
+    recipe: dict[str, Any],
+    user_id: str | None,
+) -> dict[str, Any]:
+    """Enforce Stage 1 deterministic Postgres safety gate before any LLM runs.
+
+    Raises DietaryViolationError (map to HTTP 403) if the recipe fails any
+    hard dietary tag or allergen exclusion on the user's profile.
+    """
+    hard_diet_tags, excluded_allergens, filter_applied = fetch_user_safety_profile(user_id)
+    if not filter_applied:
+        return {
+            "is_safe": True,
+            "filter_applied": False,
+            "hard_diet_tags": [],
+            "excluded_allergens": [],
+        }
+
+    is_safe, missing_diet, conflicting_allergens = evaluate_recipe_safety(
+        recipe, hard_diet_tags, excluded_allergens
+    )
+    if not is_safe:
+        raise DietaryViolationError(
+            recipe_id=int(recipe["id"]) if recipe.get("id") is not None else None,
+            recipe_title=str(recipe.get("title", "Unknown Recipe")),
+            missing_diet_tags=missing_diet,
+            conflicting_allergens=conflicting_allergens,
+        )
+
+    return {
+        "is_safe": True,
+        "filter_applied": True,
+        "hard_diet_tags": hard_diet_tags,
+        "excluded_allergens": excluded_allergens,
+    }
+
+
+def filter_recipes_for_user(
+    recipes: list[dict[str, Any]],
+    user_id: str | None,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Filter a list of recipes deterministically against a user's profile.
+
+    Returns:
+        (safe_recipes, blocked_count, filter_applied)
+    """
+    hard_diet_tags, excluded_allergens, filter_applied = fetch_user_safety_profile(user_id)
+    if not filter_applied:
+        return (list(recipes), 0, False)
+
+    safe: list[dict[str, Any]] = []
+    blocked = 0
+    for recipe in recipes:
+        is_safe, _, _ = evaluate_recipe_safety(recipe, hard_diet_tags, excluded_allergens)
+        if is_safe:
+            safe.append(recipe)
+        else:
+            blocked += 1
+    return (safe, blocked, True)
+
+
+_DIET_FLAG_MAP: dict[str, str] = {
+    "vegetarian": "is_veg",
+    "vegan": "is_vegan",
+    "jain": "is_jain",
+    "eggetarian": "is_eggetarian",
+}
+
+
+def validate_swap_ingredients(
+    proposed_replacements: list[str],
+    hard_diet_tags: list[str],
+    excluded_allergens: list[str],
+    *,
+    sim_threshold: float = 0.4,
+) -> dict[str, Any]:
+    """Stage 2 post-LLM validator guaranteeing zero allergen/diet leaks in swaps.
+
+    Maps each proposed replacement token against `normalized_ingredients` via
+    Supabase `match_ingredient_tokens` RPC. Any violation or unrecognized token
+    marks `is_safe = False` conservatively.
+    """
+    diet_req = [str(t).strip().lower() for t in hard_diet_tags if str(t).strip()]
+    allergen_excl = {str(a).strip().lower() for a in excluded_allergens if str(a).strip()}
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in proposed_replacements:
+        tok = str(raw).strip().lower()
+        if tok and tok not in seen:
+            seen.add(tok)
+            cleaned.append(tok)
+
+    if not cleaned:
+        return {
+            "is_safe": True,
+            "violations": [],
+            "unverified_replacements": [],
+            "verified_replacements": [],
+        }
+
+    client = get_supabase_client()
+    rpc_res = client.rpc(
+        "match_ingredient_tokens",
+        {"raw_tokens": cleaned, "sim_threshold": sim_threshold},
+    ).execute()
+
+    rpc_map: dict[str, int] = {}
+    for row in rpc_res.data or []:
+        rpc_map[str(row["raw_token"]).strip().lower()] = int(row["ingredient_id"])
+
+    ing_ids = sorted(set(rpc_map.values()))
+    ing_by_id: dict[int, dict[str, Any]] = {}
+    if ing_ids:
+        ing_res = (
+            client.table("normalized_ingredients")
+            .select("id, canonical_name, is_veg, is_vegan, is_jain, is_eggetarian, allergens")
+            .in_("id", ing_ids)
+            .execute()
+        )
+        ing_by_id = {int(row["id"]): row for row in (ing_res.data or [])}
+
+    violations: list[dict[str, Any]] = []
+    unverified: list[str] = []
+    verified: list[str] = []
+
+    for tok in cleaned:
+        ing_id = rpc_map.get(tok)
+        if ing_id is None or ing_id not in ing_by_id:
+            unverified.append(tok)
+            continue
+
+        ing_row = ing_by_id[ing_id]
+        failed_diets = [
+            tag
+            for tag in diet_req
+            if tag in _DIET_FLAG_MAP and not bool(ing_row.get(_DIET_FLAG_MAP[tag], False))
+        ]
+        ing_allergens = {
+            str(a).strip().lower() for a in (ing_row.get("allergens") or [])
+        }
+        conflicting = sorted(allergen_excl & ing_allergens)
+
+        if failed_diets or conflicting:
+            violations.append(
+                {
+                    "replacement": tok,
+                    "canonical_name": str(ing_row["canonical_name"]),
+                    "failed_diet_tags": sorted(failed_diets),
+                    "conflicting_allergens": conflicting,
+                }
+            )
+        else:
+            verified.append(str(ing_row["canonical_name"]))
+
+    return {
+        "is_safe": not violations and not unverified,
+        "violations": violations,
+        "unverified_replacements": unverified,
+        "verified_replacements": sorted(set(verified)),
+    }
+
+
 def _to_float_or_none(value: Any) -> float | None:
     return float(value) if value is not None else None
 

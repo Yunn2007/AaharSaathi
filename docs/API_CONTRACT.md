@@ -59,10 +59,10 @@ Currently seeded across our 92 canonical ingredients:
 ### `health_goal` (single enum string — NOT an array)
 `"none"` (default) · `"high_protein"` · `"low_oil"` · `"diabetic_friendly"` · `"low_calorie"`
 
-### `preferred_lang` / `lang` (10 Indian Languages)
-> **Convention note:** `user_profiles.preferred_lang` accepts short ISO codes (`"hi"`, `"en"`, etc.) **and** BCP-47 Sarvam codes (`"hi-IN"`, `"en-IN"`). Backend endpoints normalize short codes to BCP-47 when calling Sarvam APIs (`mayura:v1`, `Saaras`, `Bulbul`), and store the canonical short code in `recipe_translations.lang` (`"hi"`, `"en"`, `"bn"`, `"ta"`, `"te"`, `"mr"`, `"gu"`, `"kn"`, `"ml"`, `"pa"`).
+### `preferred_lang` / `lang` (10 Indian Languages + English)
+> **Convention note:** `user_profiles.preferred_lang` accepts short ISO codes (`"hi"`, `"or"`, `"en"`, etc.) **and** BCP-47 Sarvam codes (`"hi-IN"`, `"od-IN"`, `"en-IN"`). Backend normalizes Odia aliases (`"or"`, `"od"`, `"or-IN"`, `"od-IN"`) to canonical DB code **`"or"`** and maps it to Sarvam's **`"od-IN"`** when calling Sarvam APIs (`mayura:v1`, `Saaras`, `Bulbul`).
 
-| Language | Short Code (`DB`) | Sarvam BCP-47 Code |
+| Language | Short Code (`DB` / Android) | Sarvam BCP-47 Code |
 |---|---|---|
 | Hindi | `"hi"` | `"hi-IN"` |
 | English (India) | `"en"` | `"en-IN"` |
@@ -74,6 +74,7 @@ Currently seeded across our 92 canonical ingredients:
 | Kannada | `"kn"` | `"kn-IN"` |
 | Malayalam | `"ml"` | `"ml-IN"` |
 | Punjabi | `"pa"` | `"pa-IN"` |
+| Odia | `"or"` *(alias `"od"` accepted)* | `"od-IN"` |
 
 ### Mandatory Recipe Object Shape (Reused Across Endpoints)
 ```json
@@ -688,7 +689,8 @@ Called when the user taps **"Start Cooking"**. Reads `(recipe_id, lang, health_g
   ]
 }
 ```
-> Note: On Android, save `steps` and decoded audio files to local app storage immediately so mid-cook Wi-Fi drops do **not** affect step navigation, repeats, or timers.
+> **Vercel 4.5 MB Response Guardrail:** In addition to the 4 MB upload cap, Vercel caps **response bodies at 4.5 MB**. Translate **per step** (respecting `mayura:v1`'s 1,000-char limit), parallelize external calls with `asyncio.gather`, and prefer compressed TTS audio (`mp3`/`opus`) or per-step audio URLs rather than large uncompressed inline WAV payloads.  
+> **Android Offline Note:** Save `steps` and decoded audio files to local app storage immediately so mid-cook Wi-Fi drops do **not** affect step navigation, repeats, or timers.
 
 ---
 
@@ -763,6 +765,8 @@ Already available inside `backend/app/db/client.py`, `backend/app/db/constants.p
 - **`run_mode_b_match(ingredients, *, user_id=None, sim_threshold=0.4, max_missing=2, apply_dietary_filter=True)`** (`queries.py`) → shared Mode B matcher returning `normalized_tokens`, `unmatched_tokens`, `dietary_filter_applied`, `immediately_cookable`, `upgrade_suggestions`. **Import this inside `POST /api/v1/discover/fridge` instead of duplicating RPC/matching code.**
 - **`find_similar_recipe(title, *, similarity_threshold=0.75)`** (`queries.py`) → slug + title similarity dedupe check.
 - **`save_fallback_recipe(title=..., ingredients=..., steps=..., ...)`** (`queries.py`) → safely persists AI-reconstructed dishes (`is_verified=False`) with dedupe and conservative `diet_tags=[]` whenever any ingredient is unmatched.
+- **`DietaryViolationError` / `assert_recipe_safe_for_user(recipe, user_id)` / `filter_recipes_for_user(recipes, user_id)`** (`queries.py`) → Stage 1 deterministic Postgres safety gate (map `DietaryViolationError` to HTTP `403` before any LLM swap call runs).
+- **`validate_swap_ingredients(proposed_replacements, hard_diet_tags, excluded_allergens)`** (`queries.py`) → Stage 2 post-LLM validator returning `{is_safe, violations, unverified_replacements, verified_replacements}` so swaps can never leak allergens or violate hard dietary tags.
 
 ---
 
