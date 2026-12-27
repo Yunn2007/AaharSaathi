@@ -2,184 +2,174 @@
 
 **Multimodal AI Recipe Discovery, Safe Personalization & Hands-Free Cooking Navigator**
 
-> *Aahar* (nourishment) + *Saathi* (companion) — a consumer-grade Pan-Indian culinary companion built around a **"Google Maps for Cooking"** paradigm, powered by **Sarvam AI** and the hands-free voice assistant **Anjali** (*wake-word: `"Hey Anjali"`*).
+> *Aahar* (nourishment) + *Saathi* (companion) — a Pan-Indian culinary companion built around a **"Google Maps for Cooking"** paradigm, powered by **Sarvam AI** and the hands-free voice assistant **Anjali** (*wake-word: `"Hey Anjali"`*).
 
 ![Backend](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square)
 ![Database](https://img.shields.io/badge/Database-Supabase%20PostgreSQL-3ECF8E?style=flat-square)
 ![Client](https://img.shields.io/badge/Client-Native%20Android-3DDC84?style=flat-square)
 ![AI](https://img.shields.io/badge/AI-Sarvam%20AI-FF6F00?style=flat-square)
+![Catalog](https://img.shields.io/badge/Catalog-40%20Verified%20Recipes%20%7C%2014%20Cuisines-2E7D32?style=flat-square)
 ![Deploy](https://img.shields.io/badge/Deploy-Vercel%20Serverless-000000?style=flat-square)
 
 ---
 
 ## Table of Contents
 
-- [Product Overview & Vision](#product-overview--vision)
-- [Sarvam AI Model Stack & Usage](#sarvam-ai-model-stack--usage)
+- [Who It Is For & Product Vision](#who-it-is-for--product-vision)
+- [Sarvam AI Model Stack & Integration](#sarvam-ai-model-stack--integration)
 - [System Architecture](#system-architecture)
 - [Core Product Workflows](#core-product-workflows)
+- [Verified Regional Recipe Catalog](#verified-regional-recipe-catalog)
 - [Safety, Trust & Catalog Integrity](#safety-trust--catalog-integrity)
 - [Multilingual Design (10 Indian Languages)](#multilingual-design-10-indian-languages)
 - [Hands-Free Turn-by-Turn Cooking ("Hey Anjali")](#hands-free-turn-by-turn-cooking-hey-anjali)
 - [Database Schema (Supabase PostgreSQL)](#database-schema-supabase-postgresql)
 - [API Endpoints](#api-endpoints)
+- [Native Android App](#native-android-app)
 - [Non-Functional Guardrails](#non-functional-guardrails)
 - [Monorepo Structure](#monorepo-structure)
-- [Local Setup & Deployment](#local-setup--deployment)
+- [Local Setup, Testing & Deployment](#local-setup-testing--deployment)
 - [Future Roadmap (v2)](#future-roadmap-v2)
 
 ---
 
-## Product Overview & Vision
+## Who It Is For & Product Vision
 
-Figuring out what to cook, adapting recipes for dietary restrictions or health goals, translating instructions into a preferred language, and operating a phone with messy hands are everyday friction points in Indian kitchens.
+Students, young professionals, and gym-goers living away from home often keep up with demanding schedules and workouts, yet still struggle to focus on diet. Decision fatigue, limited fridge ingredients, strict dietary rules or allergies, language barriers, and checking a phone with messy hands push people back toward expensive, oily takeout.
 
 **AaharSaathi** removes that friction through three pillars:
 
-1. **Multimodal Recipe Identification (Modes A & B):** Snap a photo of a finished dish, scan raw fridge/countertop ingredients, speak a voice note, or type a query to discover cookable meals and 1–2 missing-ingredient upgrades.
-2. **Safe Personalization:** Enforce hard dietary and allergy exclusions deterministically at the PostgreSQL layer *before* applying bounded AI swaps for taste and health goals.
-3. **Hands-Free Turn-by-Turn Navigation (`"Hey Anjali"`):** Combine on-device wake-word gating and lightweight Voice Activity Detection (VAD) with pre-fetched multilingual audio for instant, offline-resilient cooking guidance across 10 major Indian languages.
+1. **Multimodal Discovery (Modes A & B):** Snap a photo of a finished dish, scan raw fridge ingredients, speak a voice note, or type a query to discover cookable meals and 1–2 missing-ingredient upgrades.
+2. **Safe Personalization:** Enforce hard dietary rules and allergen exclusions deterministically in PostgreSQL *before* applying bounded AI swaps for taste preferences and a single active health goal.
+3. **Hands-Free Turn-by-Turn Cooking (`"Hey Anjali"`):** Pair on-device wake-word gating and lightweight Voice Activity Detection (VAD) with cached translations and pre-fetched audio so cooking steps and timers keep working even if Wi-Fi drops.
 
 ---
 
-## Sarvam AI Model Stack & Usage
+## Sarvam AI Model Stack & Integration
 
-AaharSaathi uses **Sarvam AI** as its sovereign Indian-language intelligence layer — chosen specifically for native support across regional scripts, code-mixed inputs (such as Hinglish), everyday culinary phrasing, Indian accents in noisy kitchen environments, and ultra-low-latency routing and speech synthesis.
+AaharSaathi uses **Sarvam AI** as its sovereign Indian-language intelligence layer — selected for native regional script support, code-mixed inputs (such as Hinglish), colloquial everyday cooking phrasing, robustness in noisy kitchens, and fast decision routing.
 
-All Sarvam AI calls are centralized and isolated in [`backend/app/services/sarvam_client.py`](backend/app/services/sarvam_client.py) with strict server-side API key management and automatic secret redaction in error payloads.
+All Sarvam AI calls are centralized inside [`backend/app/services/sarvam_client.py`](backend/app/services/sarvam_client.py) using a single async `httpx.AsyncClient` wrapper reading `SARVAM_API_KEY` from server environment variables (`api-subscription-key` header to `https://api.sarvam.ai`, overridable via `SARVAM_BASE_URL`). API keys are scrubbed from error responses before anything leaves the backend.
 
-| Model | Code / Endpoint | Official Highlights | Role in AaharSaathi | Current Status |
+| Model / Platform | Code / Endpoint | Official Role & Strengths | Usage in AaharSaathi | Status on `main` |
 |---|---|---|---|---|
-| **Sarvam 105B** | `sarvam-105b`<br>`POST /v2/chat/completions` | Open-weight Mixture-of-Experts LLM (105B total / 10.3B active params, 128K context, Apache 2.0) tuned for Indian languages, reasoning & agents. | Structured recipe reconstruction (Mode A web fallback), Stage 2 bounded ingredient/spice swaps + tweak summaries, and Path 2 open-ended cooking Q&A. | **Live** (`SarvamClient.chat_105b`, smoke-tested via `/api/v1/debug/ping-ai`) |
-| **Mayura Translate** | `mayura:v1`<br>`POST /translate`<br>(`mode="modern-colloquial"`) | Colloquial translation model built for informal text, romanized inputs, slang, and code-mixing across English and core Indian languages. | Translates canonical English recipe steps into natural, everyday cooking instructions across 10 Indian languages. Results are cached per `(recipe_id, lang, health_goal)`. | **Live** (`SarvamClient.translate_mayura`, 1,000-char guard, smoke-tested via `/api/v1/debug/ping-ai`) |
-| **Saaras (STT)** | `SarvamClient.stt_saaras()` | Flagship Indian ASR covering 22 Indian languages + English; robust to noisy acoustics, telephonic audio, native numerals & code-mixing. | Transcribes clipped `"Hey Anjali"` voice commands and spoken fridge ingredient lists (e.g., *"mere paas pyaaz aur panir hai"*) for canonical English normalization. | **Stubbed** (scheduled next phase) |
-| **Bulbul (TTS)** | `SarvamClient.tts_bulbul()` | Expressive Indian-language TTS with native pronunciation of Indian names/loanwords and low-latency first audio chunk streaming (`< 250 ms` on Flash). | Voices **Anjali** for pre-fetched, offline-resilient step-by-step instructions and spoken replies to live cooking Q&A. | **Stubbed** (scheduled next phase) |
-| **Sarvam Prism** | `SarvamClient.route_prism()` | Fast "System One" calibrated decision & routing model built on Sarvam 105B (`~44 ms` on enterprise GPUs, order-invariant classification). | Routes every transcribed voice utterance into **Path 1** (instant local navigation/timer controls) vs. **Path 2** (contextual cooking Q&A via Sarvam 105B). | **Stubbed** (scheduled next phase) |
-| **Qwen3.8-27B VL** | `qwen38-27b`<br>`SarvamClient.vision_qwen()` | Multimodal vision-language model served via Sarvam API. | Converts finished-dish photos (Mode A) into structured dish descriptions and fridge/countertop photos (Mode B) into raw ingredient lists. | **Stubbed** (scheduled next phase) |
+| **Sarvam 105B** | `sarvam-105b`<br>`POST /v2/chat/completions` | Open-weight Mixture-of-Experts LLM (105B total / 10.3B active params, 128K context, Apache 2.0) tuned for Indian languages & reasoning. | Mode A fallback recipe reconstruction, Mode B normalization, Stage 2 bounded health/taste swaps + tweak summaries, and Path 2 live cooking Q&A. | **Live** (`chat_105b` wired into `/api/v1/debug/ping-ai` & `/api/v1/discover/*`) |
+| **Token Factory & Qwen3.8-27B VL** | `qwen38-27b`<br>`POST /v2/chat/completions` | Sarvam's serverless inference platform hosting `Qwen3.8-27B`, `Sarvam 105B`, and `Sarvam Prism`. | Accepts inline base64 image data URIs in JSON mode to identify finished dishes (Mode A) and extract raw fridge ingredients (Mode B). | **Live** (`vision_qwen` wired into `/api/v1/discover/dish` & `/api/v1/discover/fridge`) |
+| **Mayura Translate** | `mayura:v1`<br>`POST /translate`<br>(`mode="modern-colloquial"`) | Colloquial translator built for informal phrasing, romanized input, and code-mixing across English & Indian languages. | Translates canonical English recipe steps into natural cooking instructions across 10 Indian languages, cached per `(recipe_id, lang, health_goal)`. | **Live** (`translate_mayura`, 1,000-char guard, verified via `/api/v1/debug/ping-ai`) |
+| **Saaras (STT)** | `saaras:v4`<br>`POST /speech-to-text`<br>(`mode="translate"`) | Flagship Indian ASR covering 22 Indian languages + English; robust to noisy acoustics and code-mixing. | Transcribes spoken dish names, fridge ingredient lists, and clipped `"Hey Anjali"` voice commands. | **Live** (`stt_saaras` multipart upload wired into `/api/v1/discover/*`) |
+| **Bulbul (TTS)** | `SarvamClient.tts_bulbul()` | Expressive Indian-language TTS with native pronunciation and low-latency first-chunk streaming (`< 250 ms` on Flash). | Voices **Anjali** for pre-fetched offline step narration and spoken answers to live cooking Q&A. | **Stubbed** (next phase) |
+| **Sarvam Prism** | `SarvamClient.route_prism()`<br>(`POST /v2/systemone`) | Fast "System One" calibrated decision model built on Sarvam 105B (`~44 ms` on enterprise GPUs). | Splits transcribed commands into **Path 1** (instant local navigation & timers) vs. **Path 2** (open-ended contextual Q&A). | **Stubbed** (next phase) |
 
-### Why This Multi-Model Split Works
-
-- **Latency & cost discipline:** Pre-computed `mayura:v1` translations and `Bulbul` TTS clips are cached and pre-fetched before cooking starts; `Sarvam Prism` keeps simple commands (`"next"`, `"repeat"`, `"set 5-minute timer"`) off the heavy generative path.
-- **Real-world kitchen accuracy:** `Saaras` handles Hinglish/regional code-mixing and background clutter; `Mayura` (`modern-colloquial`) avoids stiff textbook translations that sound unnatural while cooking.
-- **Safety boundary:** `Sarvam 105B` never acts as the sole dietary gatekeeper — PostgreSQL enforces hard exclusions first, and suggested swaps are validated back against `normalized_ingredients`.
-- **Single-client isolation:** `SarvamClient` uses `httpx.AsyncClient` with `SARVAM_API_KEY` from environment variables (optional `SARVAM_BASE_URL`, default `https://api.sarvam.ai`), never exposes keys to Android, and scrubs keys from any logged/returned error body.
+### Why This Multi-Model Design Matters
+- **Zero-trust client boundary:** Android never calls Sarvam AI or SerpAPI directly and holds zero secrets.
+- **Latency & cost discipline:** Pre-computed translations and TTS clips are cached and pre-fetched before cooking; `Sarvam Prism` keeps simple commands (`"next"`, `"repeat"`, `"set 5-minute timer"`) off the heavy LLM path.
+- **Real Indian kitchen fit:** `saaras:v4` handles Hinglish and regional speech; `mayura:v1` (`modern-colloquial`) avoids stiff textbook translations that sound awkward while cooking.
+- **Deterministic safety first:** `Sarvam 105B` never acts as the sole dietary gatekeeper — PostgreSQL filters hard dietary rules and allergies before any generative model runs.
 
 ---
 
 ## System Architecture
 
-AaharSaathi follows a **Thin Client + Centralized Backend** architecture. All API keys, fuzzy ingredient matching, deterministic dietary filtering, and translation caching live strictly on the FastAPI backend.
+AaharSaathi uses a **Thin Client + Centralized Backend** architecture. API keys, fuzzy ingredient matching, deterministic dietary filtering, deduplication, and translation caching live strictly on the FastAPI backend.
 
 ```mermaid
 flowchart LR
-    subgraph Client["Native Android Client (Thin Client)"]
+    subgraph Client["Native Android App (Thin Client)"]
         UI["Onboarding, Discovery & Cooking UI"]
         Wake["Local 'Hey Anjali' Wake-Word + Tiny VAD"]
         Cache["Local Pre-Fetch Cache (Steps + Audio + Timers)"]
     end
 
     subgraph API["FastAPI Backend (Vercel Serverless)"]
-        Routes["REST API Routes"]
-        Filter["Stage 1 Dietary Filter & Dedupe Logic"]
+        Routes["REST Routes (/health, /users, /recipes, /discover, /cook)"]
+        Safety["Deterministic Dietary Gate & Dedupe Helpers"]
         SarvamWrap["SarvamClient (Async HTTPX)"]
-        SearchWrap["SerpAPI Integration"]
+        SearchWrap["SerpAPIClient (Async HTTPX)"]
     end
 
     subgraph Data["Supabase PostgreSQL"]
-        PG["Recipes · Normalized Ingredients · Profiles · Translation Cache (pg_trgm + RLS)"]
+        PG["92 Ingredients · 40 Verified Recipes · Profiles · Translation Cache (pg_trgm + RLS)"]
     end
 
-    subgraph AI["External AI & Search Services"]
-        Sarvam["Sarvam AI: Qwen3.8-27B · Saaras · Bulbul · Sarvam 105B · Prism · Mayura"]
-        Serp["SerpAPI: Reverse Image & Web Fallback"]
+    subgraph AI["External AI & Search"]
+        Sarvam["Sarvam AI: Qwen3.8-27B · Saaras v4 · Sarvam 105B · Mayura v1 · Bulbul · Prism"]
+        Serp["SerpAPI: Web Search & Optional Reverse Image"]
     end
 
     UI --> Routes
-    Wake -->|"Clipped audio only"| Routes
-    Routes -->|"Pre-fetch bundle"| Cache
-    Routes --> Filter
-    Filter <--> PG
+    Wake -->|"Clipped audio (<= 4 MB)"| Routes
+    Routes -->|"Cached bundle"| Cache
+    Routes --> Safety
+    Safety <--> PG
     Routes --> SarvamWrap --> Sarvam
     Routes --> SearchWrap --> Serp
 ```
-
-| Layer | Technology / Service | Core Responsibilities |
-|---|---|---|
-| **Mobile Client** | Native Android App | Camera & audio capture, local `"Hey Anjali"` wake-word detection, tiny local VAD speech clipping, offline-resilient step/audio playback, onboarding & settings UI. |
-| **Backend API** | FastAPI (Python) | API key isolation, multimodal pipeline orchestration, fuzzy ingredient matcher integration, dietary filter enforcement, Sarvam Prism routing, translation cache manager. |
-| **Database** | Supabase (PostgreSQL) | Canonical English recipe catalog, `normalized_ingredients`, hard dietary/allergen tags, `user_profiles`, composite `(recipe_id, lang, health_goal)` translation cache, verification flags, `pg_trgm`. |
-| **Vision & Search** | Qwen3.8-27B VL + SerpAPI | Converts dish/fridge photos into structured descriptions; runs parallel reverse image search and web fallback for unknown dishes. |
-| **Voice & Reasoning** | Sarvam AI Suite | 10-language STT/TTS powering Anjali, Sarvam Prism command routing, bounded recipe swaps, live cooking Q&A, and colloquial recipe translation. |
 
 ---
 
 ## Core Product Workflows
 
-### Mode A — Finished Dish Identification
-1. **Trigger:** User snaps a photo of a prepared meal, speaks a dish name/description, or types a query.
-2. **Parallel Image Pipeline:** The backend sends the image to **Qwen3.8-27B VL** for a detailed dish description and runs **SerpAPI reverse image search** in parallel (`asyncio.gather`) to pinpoint exact dish identity.
-3. **Catalog Lookup & Organic Fallback:**
-   - Queries the canonical PostgreSQL catalog first.
-   - If absent, runs web search + **Sarvam 105B** structured recipe reconstruction.
-   - Checks `pg_trgm` title similarity (`> 0.75`) and token-sorted slug to avoid near-duplicates, saves the new entry into PostgreSQL with `is_verified = FALSE`, and flags it as unverified.
+### Mode A — Finished Dish Identification (`POST /api/v1/discover/dish`)
+1. **Trigger:** Upload a compressed photo (`image`), pass a public `image_url`, record a voice note (`audio`), or send a typed `query`.
+2. **Parallel Pipeline:** Runs **Qwen3.8-27B VL** (raw upload) or **Saaras v4 STT** (audio) alongside **SerpAPI** (`engine=google` web search for raw uploads; `google_lens` / reverse image only when a public `image_url` is provided).
+3. **Catalog First & Safe Fallback:**
+   - Queries the canonical PostgreSQL catalog first via `find_similar_recipe()` (token-sorted slug + title similarity `> 0.75`).
+   - On a miss, reconstructs a structured recipe using **SerpAPI + Sarvam 105B**, persists it via `save_fallback_recipe()` with **`is_verified = FALSE`**, and clears `diet_tags` conservatively if any ingredient is unrecognized.
 
-### Mode B — Raw Ingredients / Fridge Discovery
-1. **Trigger:** User photographs their fridge/countertop, speaks available ingredients in any of the 10 supported languages, or types an ingredient list.
-2. **Extraction & Normalization:** **Qwen3.8-27B VL** (images) or **Saaras STT** (audio) extracts ingredient mentions, which are normalized to canonical English tokens.
-3. **Pure PostgreSQL Fuzzy Matching (`pg_trgm`):**
-   - Calls `match_ingredient_tokens(raw_tokens TEXT[], sim_threshold REAL DEFAULT 0.4)` to map transliterated/regional inputs (`"kanda"`, `"pyaaz"`, `"panir"`) to canonical `ingredient_id`s.
-   - Ignores common pantry staples flagged `is_pantry_basic = TRUE` (e.g., `salt`, `water`, `vegetable oil`, `turmeric powder`, `red chili powder`).
-   - Returns **(1) immediately cookable recipes (0 missing)** and **(2) high-value upgrade suggestions (1–2 missing ingredients)**, explicitly listing what is missing.
+### Mode B — Raw Ingredients / Fridge Discovery (`POST /api/v1/discover/fridge` & `/api/v1/recipes/match-ingredients`)
+1. **Trigger:** Fridge/countertop photo, spoken ingredient list in any supported Indian language, or comma-separated text.
+2. **Extraction & Shared Matching Engine:** **Qwen3.8-27B VL** / **Saaras v4** extracts ingredient mentions and delegates directly to the shared **`app.db.queries.run_mode_b_match()`** helper (zero duplicated SQL/RPC logic).
+3. **Pure PostgreSQL `pg_trgm` Fuzzy Matching:**
+   - Calls `match_ingredient_tokens(raw_tokens, sim_threshold=0.4)` to map transliterated/regional names and typos (`"kanda"`, `"pyaaz"`, `"vengayam"`, `"paner"`, `"tamator"`, `"haak"`, `"rui"`, `"sarson"`).
+   - Excludes pantry staples (`is_pantry_basic = TRUE`) from missing counts while keeping allergen-bearing items (like `ghee`) required.
+   - Returns **`immediately_cookable`** (`0` missing) and **`upgrade_suggestions`** (`1–2` missing ingredients, explicitly listed), strictly ranked **verified-first**.
+
+---
+
+## Verified Regional Recipe Catalog
+
+Seeded via [`backend/app/db/seed.py`](backend/app/db/seed.py) with **`92` canonical normalized ingredients** and **`40` verified Indian recipes (`is_verified = TRUE`) across `14` cuisines**, cross-checked against trusted culinary references (`source_url` stored per recipe):
+
+- **North Indian & Punjabi:** Paneer Butter Masala, Dal Tadka, Jeera Rice, Chana Masala, Aloo Gobi, Palak Paneer, Rajma Masala, Bhindi Masala, Kadai Paneer, Butter Chicken, Aloo Paratha, Jain Besan Chilla, Jain Paneer Bhurji, Soya Bhurji, Punjabi Sarson ka Saag, Pan-Seared Chicken Tikka
+- **South Indian, Tamil Nadu, Kerala, Karnataka & Andhra:** Soft South Indian Idli, Rava Upma, Tomato Rasam, South Indian Lemon Rice, Andhra Pesarattu, Kerala Avial, Instant Ragi Dosa, Karnataka Moong Dal Kosambari
+- **West & Central (Maharashtra, Gujarat, Rajasthan):** Kanda Poha, Multigrain Thalipeeth, Instant Khaman Dhokla, Rajasthani Bajra Khichdi, Dalia Khichdi
+- **East & North (West Bengal, Odisha, Kashmir):** Bengali Masoor Dal, Bengali Rohu Machher Jhol, Odia Dalma, Kashmiri Haak Saag
+- **Pan-Indian Essentials:** Egg Bhurji, Masala Omelette, Home-Style Chicken Curry, Moong Dal Khichdi, Vegetable Pulao, Cucumber Raita, Masala Chai
+
+All **8 allergen groups** are tracked accurately across ingredients and deterministically rolled up onto recipes: `dairy`, `peanuts`, `tree_nuts`, `gluten`, `soy`, `eggs`, `fish`, and `sesame`.
 
 ---
 
 ## Safety, Trust & Catalog Integrity
 
-### 1. Canonical Catalog, Deduplication & Ranking
-- **Canonical English Schema:** All base recipes, normalized ingredients, step timers, and dietary/allergen flags are stored in English to prevent cross-language synonym fragmentation during fuzzy search.
-- **Token-Sorted Slugs:** `make_token_sorted_slug()` strips non-alphanumeric characters, lowercases, deduplicates, sorts words alphabetically, and joins with `-` (so `"Paneer Butter Masala"` and `"Butter Paneer Masala"` both map to `butter-masala-paneer`), enforced with `UNIQUE(slug)`.
-- **Pre-Insert Similarity Guard:** Before saving an AI-reconstructed recipe (`is_verified = FALSE`), a `pg_trgm` check (`similarity > 0.75`) prevents near-duplicate entries.
-- **Verified-First Ranking:** Search and Mode B results always sort with `ORDER BY is_verified DESC, match_score DESC` so curated gold-standard recipes strictly outrank unverified AI entries.
+- **Token-Sorted Slug Deduplication:** `make_token_sorted_slug()` maps `"Paneer Butter Masala"` and `"Butter Paneer Masala"` to the same `butter-masala-paneer` slug (`UNIQUE`).
+- **Near-Duplicate Title Guard:** `find_similar_recipe()` checks exact slug first and title similarity (`> 0.75`) before inserting fallback dishes.
+- **Verified-First Ranking:** Search and Mode B always sort `is_verified DESC, match_score DESC` so curated recipes strictly outrank AI-reconstructed entries.
+- **Conservative Fallback Safety:** Unrecognized ingredients in AI-reconstructed dishes clear `diet_tags = []` so unverified recipes never falsely claim `vegan`, `jain`, or `vegetarian` compliance.
 
-> **Mandatory Safety & Transparency Disclaimer (Unverified Recipes)**
-> Whenever a recipe is reconstructed via AI/web fallback without a verified curated source (`is_verified = FALSE`), AaharSaathi displays a prominent caution banner informing the user that the recipe is an AI recreation based on model knowledge without a verified source, and advising caution while preparing it.
+> **Mandatory Caution Disclaimer (Unverified Recipes)**
+> Whenever `is_verified = FALSE` (`show_caution_banner = TRUE`), the client must render a prominent caution banner informing the user that the recipe is an AI recreation without a verified curated source and advising caution while preparing it.
 
-### 2. Two-Stage Personalization & Dietary Safety
-User preferences follow a fixed schema captured during onboarding and editable anytime in Settings:
-- **Hard Dietary & Allergy Tags:** Deterministic exclusions (`vegetarian`, `vegan`, `jain`, `eggetarian`; allergens such as `dairy`, `peanuts`, `tree_nuts`, `gluten`, `soy`, `eggs`).
-- **Single Primary Health Goal:** One active target (`none`, `high_protein`, `low_oil`, `diabetic_friendly`, `low_calorie`) to prevent conflicting nutritional trade-offs.
-- **Taste Preference Sliders:** Adjustable `spice_level` (`1–5`) and `sweetness_level` (`1–5`).
-
-Safety is enforced in two stages:
-1. **Stage 1 — Deterministic PostgreSQL Filtering:** Every ingredient in `normalized_ingredients` carries boolean flags (`is_veg`, `is_vegan`, `is_jain`, `is_eggetarian`) and `allergens TEXT[]`, rolled up deterministically onto `recipes` via `compute_recipe_safety_metadata()`. Postgres removes incompatible recipes *before* any LLM runs.
-2. **Stage 2 — Bounded AI Swaps + Validation:** **Sarvam 105B** applies targeted ingredient and spice/seasoning swaps aligned with the user's single health goal and taste sliders — patching only affected steps while preserving cooking ratios, temperatures, and timings — and surfaces a clear `tweak_summary`. Any proposed swap is validated back against `normalized_ingredients` to guarantee zero allergen or dietary leaks.
+### Two-Stage Personalization & Dietary Safety
+- **Hard Exclusions (Stage 1 — Deterministic PostgreSQL):** Filters `hard_diet_tags` (`vegetarian`, `vegan`, `jain`, `eggetarian`) and `excluded_allergens` directly against rolled-up metadata *before* any LLM call runs.
+- **Single Primary Health Goal:** One active target (`none`, `high_protein`, `low_oil`, `diabetic_friendly`, `low_calorie`) plus `spice_level` (`1–5`) and `sweetness_level` (`1–5`).
+- **Bounded Swaps (Stage 2):** **Sarvam 105B** patches only affected steps, returns a clear `tweak_summary`, and proposed swaps are validated back against `normalized_ingredients`.
 
 ---
 
 ## Multilingual Design (10 Indian Languages)
 
-- **Coverage:** Voice input (**Saaras STT**), colloquial step text (**Mayura Translate**), and spoken guidance (**Bulbul TTS**) across 10 major Indian languages.
-- **Canonical Query Normalization:** Regional/transliterated terms (e.g., `'kanda'`, `'pyaaz'`, `'vengayam'`) resolve to canonical English tokens (`'onion'`) via `normalized_ingredients.aliases` and `pg_trgm`.
-- **Composite Translation & Variant Cache:** `recipe_translations` is keyed by **`UNIQUE (recipe_id, lang, health_goal)`**:
-  - `health_goal = 'none'` stores the canonical base recipe translation.
-  - `'high_protein'`, `'low_oil'`, `'diabetic_friendly'`, `'low_calorie'` cache personalized variants.
-  - Subsequent sessions load instantly with zero live translation latency or API cost.
+- **Canonical Query Normalization:** Regional aliases (e.g., `'kanda'`, `'pyaaz'`, `'vengayam'` → `'onion'`; `'sarson'` → `'mustard greens'`, `'sarson dana'` → `'mustard seeds'`) resolve via `normalized_ingredients.aliases` and `pg_trgm`.
+- **Composite Translation & Variant Cache:** `recipe_translations` uses `UNIQUE (recipe_id, lang, health_goal)` — `'none'` for canonical base recipes and health-goal keys for personalized variants.
+- **Note on Language Codes:** Our Android picker uses two-letter ISO codes (including Odia `"or"`), while Sarvam APIs use BCP-47 (`"hi-IN"`, `"od-IN"`, etc.). Shared normalization keeps both layers aligned.
 
 ---
 
 ## Hands-Free Turn-by-Turn Cooking ("Hey Anjali")
 
-Engineered for wet/oily hands, noisy kitchens, and unstable Wi-Fi:
-
-1. **On-Device Audio Capture & Gating:**
-   - **Local Wake-Word (`"Hey Anjali"`):** Runs natively on Android to gate microphone activation so background chatter and Anjali's own TTS playback never trigger unnecessary API calls.
-   - **Tiny Local VAD:** After waking, an on-device Voice Activity Detector listens until the user stops speaking, clips only that speech segment, and sends only the clipped audio to **Saaras STT**.
-2. **Intent Routing via Sarvam Prism:**
-   - **Path 1 — Navigation & Timer Controls:** Commands like `"next"`, `"previous"`, `"repeat"`, `"pause"`, or `"set 5-minute timer"` trigger instant local UI/timer actions with pre-cached audio playback.
-   - **Path 2 — Open-Ended Cooking Q&A:** Contextual questions (e.g., *"can I substitute butter with ghee?"*, *"how do I know the onions are browned enough?"*) route to **Sarvam 105B** with current recipe/step context and return a spoken **Bulbul TTS** answer.
-3. **Pre-Fetched Offline-Resilient Playback:**
-   - Tapping **Start Cooking** downloads cached translated steps and pre-generates/caches **Bulbul TTS** audio upfront.
-   - Step navigation, repeats, and countdown timers work instantaneously with zero network lag — even if Wi-Fi drops mid-cook. Connectivity is only needed for live Path 2 Q&A.
+1. **On-Device Gating:** Native local `"Hey Anjali"` wake-word detection + tiny VAD clips only the spoken command segment (preventing kitchen chatter or Anjali's own audio from triggering API calls).
+2. **Sarvam Prism Routing:** Splits transcribed commands into **Path 1** (instant local navigation/timer controls) and **Path 2** (live contextual Q&A answered by **Sarvam 105B** + **Bulbul TTS**).
+3. **Offline-Resilient Playback:** Tapping **Start Cooking** pre-fetches cached translated steps and audio so step navigation, repeats, and countdown timers survive mid-cook Wi-Fi drops.
 
 ---
 
@@ -189,45 +179,63 @@ Defined in [`backend/app/db/schema.sql`](backend/app/db/schema.sql) with `pg_trg
 
 | Table | Key Columns | Purpose |
 |---|---|---|
-| **`normalized_ingredients`** | `id`, `canonical_name` (UNIQUE), `aliases TEXT[]`, `is_pantry_basic`, `is_veg`, `is_vegan`, `is_jain`, `is_eggetarian`, `allergens TEXT[]`, `created_at` | Source of truth for fuzzy ingredient matching and deterministic dietary/allergen rollups. |
-| **`recipes`** | `id`, `title`, `slug` (UNIQUE, token-sorted), `cuisine`, `prep_time_min`, `cook_time_min`, `servings`, `est_cost_inr`, `swiggy_avg_cost_inr`, `ingredient_ids BIGINT[]`, `ingredients_json`, `steps_json`, `diet_tags TEXT[]`, `allergens TEXT[]`, `is_verified`, `source_url`, `created_at` | Canonical English recipe catalog storing verified curated dishes and unverified AI-reconstructed entries. |
-| **`user_profiles`** | `user_id` (PK), `hard_diet_tags TEXT[]`, `excluded_allergens TEXT[]`, `health_goal`, `spice_level (1–5)`, `sweetness_level (1–5)`, `preferred_lang`, `updated_at` | Persisted preference profile powering Stage 1 deterministic filtering and Stage 2 bounded swaps. |
-| **`recipe_translations`** | `id`, `recipe_id` (FK → `recipes.id` CASCADE), `lang`, `health_goal`, `translated_title`, `translated_steps JSONB`, `tweak_summary`, `created_at` | Composite cache keyed by `UNIQUE (recipe_id, lang, health_goal)`. |
+| **`normalized_ingredients`** | `id`, `canonical_name` (UNIQUE), `aliases TEXT[]`, `is_pantry_basic`, `is_veg`, `is_vegan`, `is_jain`, `is_eggetarian`, `allergens TEXT[]`, `created_at` | Source of truth for fuzzy ingredient matching & deterministic diet/allergen rollups. |
+| **`recipes`** | `id`, `title`, `slug` (UNIQUE), `cuisine`, `prep_time_min`, `cook_time_min`, `servings`, `est_cost_inr`, `swiggy_avg_cost_inr`, `ingredient_ids BIGINT[]`, `ingredients_json`, `steps_json`, `diet_tags TEXT[]`, `allergens TEXT[]`, `is_verified`, `source_url`, `created_at` | Canonical English recipe catalog (curated verified + unverified AI entries). |
+| **`user_profiles`** | `user_id` (PK), `hard_diet_tags TEXT[]`, `excluded_allergens TEXT[]`, `health_goal`, `spice_level (1–5)`, `sweetness_level (1–5)`, `preferred_lang`, `updated_at` | Persisted preference profile powering Stage 1 filters & Stage 2 swaps. |
+| **`recipe_translations`** | `id`, `recipe_id` (FK CASCADE), `lang`, `health_goal`, `translated_title`, `translated_steps JSONB`, `tweak_summary`, `created_at` | Composite cache keyed by `UNIQUE (recipe_id, lang, health_goal)`. |
 
-- **SQL Helper:** `match_ingredient_tokens(raw_tokens TEXT[], sim_threshold REAL DEFAULT 0.4)` returns the best canonical ingredient match per input token using exact + alias + trigram similarity scoring.
-- **Indexes:** GIN `gin_trgm_ops` on `normalized_ingredients.canonical_name` and `recipes.title`; GIN indexes on `aliases`, `ingredient_ids`, `diet_tags`, and `allergens`; B-tree index on `is_verified DESC`.
-- **Security:** RLS is enabled on all 4 tables to block direct `anon`/public access; FastAPI accesses Supabase strictly with `SUPABASE_SERVICE_ROLE_KEY`.
+- **RPC:** `match_ingredient_tokens(raw_tokens TEXT[], sim_threshold REAL DEFAULT 0.4)`
+- **Indexes:** `GIN (canonical_name gin_trgm_ops)`, `GIN (title gin_trgm_ops)`, `GIN (aliases)`, `GIN (ingredient_ids)`, `GIN (diet_tags)`, `GIN (allergens)`, B-tree `(is_verified DESC)`.
+- **RLS:** Enabled on all 4 tables; direct `anon`/public access is blocked; backend connects strictly with `SUPABASE_SERVICE_ROLE_KEY`.
 
 ---
 
 ## API Endpoints
 
-### Currently Implemented on `main`
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/` | Service metadata, wake-word (`"Hey Anjali"`), and `/docs` pointer |
-| `GET` | `/health` | Service healthcheck (`status`, `environment`, `wake_word`) |
-| `GET` | `/api/v1/debug/db-ping` | Verifies live Supabase PostgreSQL connectivity and exact row counts across all 4 tables |
-| `GET` | `/api/v1/debug/ping-ai?target_lang=hi-IN` | Live smoke test chaining `sarvam-105b` + `mayura:v1` translation and returning latency (`ms`) |
+Full request/response examples: [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md) · Importable Postman collection: [`docs/AaharSaathi_API.postman_collection.json`](docs/AaharSaathi_API.postman_collection.json)
 
-### Planned Endpoints (Next Phases)
-- `GET/PUT /api/v1/users/preferences` — Read/update persisted dietary, allergy, health goal, taste & language settings
-- Mode A & Mode B multimodal recipe discovery & SQL fuzzy matching endpoints (verified-first ranking + 1–2 missing-ingredient suggestions)
-- `POST /api/v1/cook/prefetch` — Returns cached `(recipe_id, lang, health_goal)` translated steps and TTS audio bundle
-- `POST /api/v1/cook/voice-command` — Accepts clipped VAD audio + active step context, routes via **Sarvam Prism** (Path 1 vs. Path 2)
+### Live on `main` (11 Endpoints)
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `GET` | `/` | Service info, `"Hey Anjali"` wake-word, `/docs` link |
+| `GET` | `/health` | Healthcheck & environment status |
+| `GET` | `/api/v1/debug/db-ping` | Live Supabase connectivity & row counts across all 4 tables |
+| `GET` | `/api/v1/debug/ping-ai` | Smoke test chaining `sarvam-105b` + `mayura:v1` (`?target_lang=hi-IN`) |
+| `GET` | `/api/v1/users/preferences` | Fetch user preferences (`?user_id=...`) or new-user defaults |
+| `PUT` | `/api/v1/users/preferences` | Idempotent upsert of dietary tags, allergens, health goal, taste sliders & language |
+| `GET` | `/api/v1/recipes/search` | Fuzzy search with canonical alias support & `is_verified DESC, match_score DESC` |
+| `GET` | `/api/v1/recipes/{recipe_id}` | Full recipe details, timed steps, pantry flags & optional `safety_status` |
+| `POST` | `/api/v1/recipes/match-ingredients` | Mode B `pg_trgm` matcher → `immediately_cookable` vs. `upgrade_suggestions` (1–2 missing) |
+| `POST` | `/api/v1/discover/dish` | Mode A finished-dish discovery (image / `image_url` / audio / text → catalog or AI fallback) |
+| `POST` | `/api/v1/discover/fridge` | Mode B multimodal fridge scan (image / audio / text → shared `run_mode_b_match`) |
+
+### Next Phases
+- `POST /api/v1/cook/prefetch` — Composite `(recipe_id, lang, health_goal)` cached translation + Bulbul TTS audio bundle
+- `POST /api/v1/recipes/{recipe_id}/personalize` — Stage 1 `403` dietary gate + Stage 2 bounded `sarvam-105b` swaps
+- `POST /api/v1/cook/voice-command` — Clipped `"Hey Anjali"` audio → Saaras STT → Sarvam Prism (Path 1 nav/timer vs. Path 2 Q&A)
+
+---
+
+## Native Android App
+
+The native Java Android client lives in [`android/`](android/) (see [`android/README.md`](android/README.md) for full build instructions):
+- Onboarding & Settings UI (`MainActivity`, `Preferences`) saving dietary rules, allergens, single health goal, spice/sweetness sliders, and 10-language picker.
+- Discovery & Cooking Preview (`DiscoveryActivity`, `PreviewCatalog`) covering camera/gallery/audio attachment, unverified caution banner, persistent countdown step timers across navigation, and offline TTS preview.
+- Configurable backend base URL via `-PaaharApiBaseUrl=https://YOUR_BACKEND_HOST` (defaults to `http://10.0.2.2:8000` for emulator; debug-only cleartext HTTP, release builds stay HTTPS-only).
+- Zero API keys embedded anywhere in `/android`.
 
 ---
 
 ## Non-Functional Guardrails
 
-| Category | Requirement / Guardrail |
+| Category | Guardrail |
 |---|---|
-| **Security** | Zero API keys embedded in Android; all secrets live server-side in FastAPI env vars; `SarvamClient` redacts secrets in errors; RLS enabled on all Supabase tables. |
-| **Latency** | Cached `(recipe_id, lang, health_goal)` translations and pre-fetched `Bulbul` TTS audio ensure sub-second navigation; local wake-word + VAD eliminate idle STT streaming. |
-| **Offline Resilience** | Active cooking sessions survive mid-cook network drops for step navigation, repeats, timers, and audio playback. |
-| **Dietary Safety** | Allergens and hard dietary rules are filtered deterministically in PostgreSQL before LLM swaps run, and swaps are validated against `normalized_ingredients`. |
-| **Trust & Transparency** | Unverified AI-reconstructed recipes (`is_verified = FALSE`) always display a prominent caution banner and rank below curated recipes. |
-| **Serverless Limits** | Designed for Vercel (`@vercel/python`): client compresses photos before upload to respect the **4.5 MB** payload limit, and external AI/search calls run in parallel (`asyncio.gather`) to prevent timeouts. Portable to Render or Railway with zero code changes if needed. |
+| **Security** | Zero API keys in `/android`; `SarvamClient` scrubs secrets from errors; RLS enabled on all 4 Supabase tables; release Android manifest is HTTPS-only. |
+| **Payload Limits** | `MAX_UPLOAD_BYTES = 4 MB` enforced (`413 Payload Too Large`) to stay under Vercel's `4.5 MB` serverless limit; inline pre-fetch audio responses must also stay under `4.5 MB` (prefer compressed audio / per-step URLs). |
+| **Latency** | Parallel external calls (`asyncio.gather`), composite translation caching, pre-fetched TTS clips, and local wake-word + VAD gating. |
+| **Offline Resilience** | Active cooking sessions retain step navigation, repeats, timers, and cached audio through mid-cook network drops. |
+| **Dietary Safety** | Allergens and hard dietary rules are enforced deterministically in PostgreSQL before any LLM runs. |
+| **Trust & Transparency** | Unverified AI-reconstructed recipes always display the caution banner and rank strictly below curated recipes. |
 
 ---
 
@@ -237,37 +245,50 @@ Defined in [`backend/app/db/schema.sql`](backend/app/db/schema.sql) with `pg_trg
 AaharSaathi/
 ├── .gitignore
 ├── README.md
-├── android/                          # Native Android thin client
-│   └── .gitkeep
+├── docs/
+│   ├── API_CONTRACT.md                       # Shared API contract & integration guide
+│   └── AaharSaathi_API.postman_collection.json
+├── android/                                  # Native Android client (Java, Gradle)
+│   ├── README.md
+│   └── app/src/main/java/org/aaharsaathi/android/
+│       ├── ApiClient.java
+│       ├── AppActivity.java
+│       ├── DiscoveryActivity.java
+│       ├── MainActivity.java
+│       ├── Preferences.java
+│       └── PreviewCatalog.java
 └── backend/
-    ├── .env.example                  # Shared environment variable template
-    ├── requirements.txt              # FastAPI, Uvicorn, Supabase, httpx, Pydantic, python-dotenv
-    ├── vercel.json                   # @vercel/python routing -> app/main.py
+    ├── .env.example
+    ├── requirements.txt
+    ├── vercel.json
     ├── tests/
-    │   ├── .gitkeep
-    │   └── test_sarvam_client.py     # Unit tests for SarvamClient
+    │   ├── test_discovery.py
+    │   └── test_sarvam_client.py
     └── app/
-        ├── __init__.py
-        ├── main.py                   # FastAPI entrypoint, CORS, /, /health, router mounts
+        ├── main.py
         ├── db/
-        │   ├── __init__.py
-        │   ├── client.py             # Lazy Supabase client, token-sorted slugs, safety rollups
-        │   ├── schema.sql            # pg_trgm, 4 tables, GIN indexes, matcher RPC, RLS + grants
-        │   └── seed.py               # 58 canonical ingredients + 25 verified recipes (--dry-run)
+        │   ├── client.py                     # Lazy Supabase client, slug & safety rollups
+        │   ├── constants.py                  # Enums, language codes & MAX_UPLOAD_BYTES
+        │   ├── queries.py                    # Shared Mode B matcher & Mode A dedupe helpers
+        │   ├── schema.sql                    # pg_trgm, 4 tables, GIN indexes, RPC, RLS + grants
+        │   └── seed.py                       # 92 ingredients & 40 verified regional recipes
         ├── routes/
-        │   ├── __init__.py
-        │   ├── debug.py              # GET /api/v1/debug/db-ping
-        │   └── debug_ai.py           # GET /api/v1/debug/ping-ai
+        │   ├── debug.py                      # GET /api/v1/debug/db-ping
+        │   ├── debug_ai.py                   # GET /api/v1/debug/ping-ai
+        │   ├── discover.py                   # POST /api/v1/discover/dish & /fridge
+        │   ├── profiles.py                   # GET/PUT /api/v1/users/preferences
+        │   └── recipes.py                    # GET /search, GET /{id}, POST /match-ingredients
         └── services/
-            ├── .gitkeep
-            └── sarvam_client.py      # Centralized async Sarvam AI client wrapper
+            ├── discovery.py                  # Mode A/B orchestration & fallback reconstruction
+            ├── sarvam_client.py              # Async Sarvam AI client (105B, Qwen VL, Saaras, Mayura)
+            └── serpapi_client.py             # Async SerpAPI client
 ```
 
 ---
 
-## Local Setup & Deployment
+## Local Setup, Testing & Deployment
 
-### 1. Environment Setup
+### 1. Backend Setup
 ```bash
 cd backend
 python3 -m venv .venv
@@ -287,40 +308,43 @@ SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
 SARVAM_API_KEY=your-sarvam-api-key
 SERPAPI_API_KEY=your-serpapi-api-key
 ```
-> Use the base Supabase Project URL (without `/rest/v1`) and the **service role / secret key** — never the `anon` key.
+> Use the base Supabase Project URL (without `/rest/v1`) and the **service role / secret key**, never the `anon` key.
 
-### 2. Apply Database Schema & Validate Seed Pack
+### 2. Schema & Seed Catalog
 1. Run [`backend/app/db/schema.sql`](backend/app/db/schema.sql) in the **Supabase SQL Editor**.
-2. Validate the curated starter catalog (58 normalized ingredients, 25 verified recipes) locally without modifying Supabase:
+2. Validate locally without modifying Supabase:
    ```bash
    python -m app.db.seed --dry-run
    ```
-3. Populate Supabase idempotently when ready:
+3. Populate all 92 ingredients and 40 verified recipes idempotently:
    ```bash
    python -m app.db.seed
    ```
 
-### 3. Run Locally & Verify
+### 3. Run & Test
 ```bash
 uvicorn app.main:app --reload --port 8000
 ```
-- `GET http://localhost:8000/health` → service status & `"Hey Anjali"`
-- `GET http://localhost:8000/api/v1/debug/db-ping` → live Supabase table counts
-- `GET http://localhost:8000/api/v1/debug/ping-ai?target_lang=hi-IN` → live `sarvam-105b` + `mayura:v1` smoke test
 - Interactive OpenAPI docs: `http://localhost:8000/docs`
+- Unit & integration tests (install `pytest` locally for dev):
+  ```bash
+  pip install pytest
+  pytest tests/
+  ```
 
 ### 4. Deploy to Vercel
-- Import the repository on Vercel with **Root Directory** set to `backend`.
+- Import the repository with **Root Directory** set to `backend`.
 - [`backend/vercel.json`](backend/vercel.json) routes `/(.*)` to `app/main.py` via `@vercel/python`.
 - Add `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SARVAM_API_KEY`, `SERPAPI_API_KEY`, `ENVIRONMENT=production`, and `ALLOWED_ORIGINS=*` in Vercel Project Settings → Environment Variables.
+- Portable to Render or Railway with zero code changes if needed.
 
 ---
 
 ## Future Roadmap (v2)
 
-The FastAPI + PostgreSQL backend is structured to support these expansions without re-architecture:
+The FastAPI + PostgreSQL architecture supports these expansions without re-architecture:
 
-- **Strava-Style Social & Activity Feed:** Shareable cooking session stat cards with cook duration, steps completed, macros, skill badges, and a final dish photo.
-- **Verified Cooking Streaks:** Daily/weekly cooking consistency backed by real step-timer telemetry and end-of-cook photo verification instead of honor-system check-ins.
-- **Community Rating & Moderation System:** Recipe ratings and voting to validate or demote AI-reconstructed entries and power social discovery.
-- **Adaptive Taste Learning:** Automatically evolve user preference profiles over time from historical ingredient swaps, skipped steps, and dish ratings.
+- **Strava-Style Social & Activity Feed:** Shareable cooking stat cards with cook duration, steps completed, macros, skill badges, and a final dish photo.
+- **Verified Cooking Streaks:** Daily/weekly consistency backed by real step-timer telemetry and end-of-cook photo verification instead of honor-system check-ins.
+- **Community Rating & Moderation System:** Recipe ratings and voting to validate or demote AI-reconstructed entries.
+- **Adaptive Taste Learning:** Automatically refine user preference profiles from historical swaps, skipped steps, and dish ratings.
