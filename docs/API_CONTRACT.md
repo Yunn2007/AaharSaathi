@@ -765,6 +765,8 @@ Already available inside `backend/app/db/client.py`, `backend/app/db/constants.p
 - **`run_mode_b_match(ingredients, *, user_id=None, sim_threshold=0.4, max_missing=2, apply_dietary_filter=True)`** (`queries.py`) → shared Mode B matcher returning `normalized_tokens`, `unmatched_tokens`, `dietary_filter_applied`, `immediately_cookable`, `upgrade_suggestions`. **Import this inside `POST /api/v1/discover/fridge` instead of duplicating RPC/matching code.**
 - **`find_similar_recipe(title, *, similarity_threshold=0.75)`** (`queries.py`) → slug + title similarity dedupe check.
 - **`save_fallback_recipe(title=..., ingredients=..., steps=..., ...)`** (`queries.py`) → safely persists AI-reconstructed dishes (`is_verified=False`) with dedupe and conservative `diet_tags=[]` whenever any ingredient is unmatched.
+- **`DietaryViolationError` / `assert_recipe_safe_for_user(recipe, user_id)` / `filter_recipes_for_user(recipes, user_id)`** (`queries.py`) → Stage 1 deterministic Postgres safety gate (map `DietaryViolationError` to HTTP `403` before any LLM swap call runs).
+- **`validate_swap_ingredients(proposed_replacements, hard_diet_tags, excluded_allergens)`** (`queries.py`) → Stage 2 post-LLM validator returning `{is_safe, violations, unverified_replacements, verified_replacements}` so swaps can never leak allergens or violate hard dietary tags.
 
 ---
 
