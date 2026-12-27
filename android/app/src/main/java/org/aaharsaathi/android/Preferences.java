@@ -3,10 +3,16 @@ package org.aaharsaathi.android;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 final class Preferences {
     private static final String DIETS = "hard_diet_tags";
@@ -17,6 +23,10 @@ final class Preferences {
     private static final String LANGUAGE = "preferred_lang";
 
     static final String ONBOARDED = "onboarding_complete";
+    static final String STORE = "cooking_preferences";
+    private static final String USER_ID = "device_user_id";
+    private static final String REVISION = "preferences_revision";
+    private static final String SYNCED = "preferences_synced:" + BuildConfig.API_BASE_URL;
 
     final Set<String> diets;
     final Set<String> allergens;
@@ -54,8 +64,32 @@ final class Preferences {
             .putInt(SPICE, spice)
             .putInt(SWEETNESS, sweetness)
             .putString(LANGUAGE, language)
+            .putString(REVISION, UUID.randomUUID().toString())
             .putBoolean(ONBOARDED, true)
             .apply();
+    }
+
+    // All callers run on the shared API worker so older writes cannot finish after newer writes.
+    static String sync(ApiClient api, SharedPreferences store) throws IOException, JSONException {
+        String userId = store.getString(USER_ID, "");
+        if (userId.isEmpty()) {
+            userId = "android-" + UUID.randomUUID();
+            store.edit().putString(USER_ID, userId).apply();
+        }
+        String revision = store.getString(REVISION, "initial");
+        if (!revision.equals(store.getString(SYNCED, ""))) {
+            Preferences current = load(store);
+            api.savePreferences(new JSONObject()
+                .put("user_id", userId)
+                .put(DIETS, new JSONArray(current.diets))
+                .put(ALLERGENS, new JSONArray(current.allergens))
+                .put(GOAL, current.goal)
+                .put(SPICE, current.spice)
+                .put(SWEETNESS, current.sweetness)
+                .put(LANGUAGE, current.language));
+            store.edit().putString(SYNCED, revision).apply();
+        }
+        return userId;
     }
 
     Bundle toBundle() {
