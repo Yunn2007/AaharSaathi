@@ -67,6 +67,7 @@ public final class DiscoveryActivity extends AppActivity {
     private int cookingNotice;
     private boolean directRecipe;
     private boolean ingredientMode;
+    private boolean showingInstructions;
     private Page currentPage = Page.INPUT;
     private int recipeIndex;
     private int stepIndex;
@@ -100,6 +101,7 @@ public final class DiscoveryActivity extends AppActivity {
             draft = state.getString("draft", "");
             alternateDraft = state.getString("alternate_draft", "");
             ingredientMode = state.getBoolean("ingredient_mode", ingredientMode);
+            showingInstructions = state.getBoolean("showing_instructions");
             attachmentLabel = state.getInt("attachment_label");
             String uri = state.getString("attachment_uri");
             attachmentUri = uri == null ? null : Uri.parse(uri);
@@ -165,6 +167,7 @@ public final class DiscoveryActivity extends AppActivity {
         state.putString("draft", draft);
         state.putString("alternate_draft", alternateDraft);
         state.putBoolean("ingredient_mode", ingredientMode);
+        state.putBoolean("showing_instructions", showingInstructions);
         state.putInt("attachment_label", attachmentLabel);
         if (attachmentUri != null) {
             state.putString("attachment_uri", attachmentUri.toString());
@@ -296,9 +299,9 @@ public final class DiscoveryActivity extends AppActivity {
         LinearLayout.LayoutParams inputSpace = new LinearLayout.LayoutParams(-1, -2);
         inputSpace.topMargin = dp(12);
         content.addView(input, inputSpace);
-        Button example = button(getString(R.string.sample_input), false);
+        Button example = textAction(R.string.sample_input);
         LinearLayout.LayoutParams exampleSpace = new LinearLayout.LayoutParams(-2, -2);
-        exampleSpace.topMargin = dp(8);
+        exampleSpace.topMargin = dp(2);
         content.addView(example, exampleSpace);
         example.setOnClickListener(view ->
             input.setText(ingredientMode ? R.string.ingredients_example : R.string.dish_example)
@@ -318,8 +321,6 @@ public final class DiscoveryActivity extends AppActivity {
         Button voice = addButton(media, R.string.voice_note);
         leadingIcon(voice, R.drawable.ic_mic);
         voice.setOnClickListener(view -> chooseVoiceNote());
-        attachFeedback(media);
-
         if (attachmentLabel != 0) {
             LinearLayout attachment = panel(content, getString(attachmentLabel),
                 R.color.app_primary_container, R.color.app_ink);
@@ -340,12 +341,16 @@ public final class DiscoveryActivity extends AppActivity {
             });
         }
 
-        addButton(content, R.string.offline_preview).setOnClickListener(view -> {
+        Button offline = textAction(R.string.offline_preview);
+        content.addView(offline, new LinearLayout.LayoutParams(-2, -2));
+        offline.setOnClickListener(view -> {
             liveResults = null;
             resetRecipe();
             render(Page.RESULTS);
         });
-        Button search = addButton(actionArea(), R.string.find_recipes, true);
+        LinearLayout actions = actionArea();
+        attachFeedback(actions);
+        Button search = addButton(actions, R.string.find_recipes, true);
         search.setOnClickListener(view -> requestDiscovery(search));
     }
 
@@ -416,6 +421,7 @@ public final class DiscoveryActivity extends AppActivity {
 
     private void resetRecipe() {
         recipeIndex = 0;
+        showingInstructions = false;
         liveDetail = null;
         activeRecipe = null;
         personalizedDetail = null;
@@ -563,6 +569,10 @@ public final class DiscoveryActivity extends AppActivity {
         String title = model.optString("title");
         LinearLayout card = panel(parent, title, caution ? R.color.app_warning : R.color.app_panel,
             caution ? R.color.app_on_warning : R.color.app_ink);
+        int photo = RecipePayload.photo(model);
+        if (photo != 0) {
+            foodPhoto(card, photo, 118, 4);
+        }
         if (caution) {
             card.addView(text(getString(R.string.unverified_body), LABEL));
         }
@@ -570,7 +580,12 @@ public final class DiscoveryActivity extends AppActivity {
         if (!missing.isEmpty()) {
             card.addView(text(getString(R.string.missing_ingredient, missing), LABEL));
         }
-        card.addView(text(getString(R.string.recipe_minutes, RecipePayload.minutes(model)), LABEL));
+        String minutes = getString(R.string.recipe_minutes, RecipePayload.minutes(model));
+        TextView details = text(caution ? minutes : getString(R.string.recipe_meta,
+            getString(R.string.verified_recipe), minutes), LABEL);
+        details.setTextColor(getColor(R.color.app_secondary));
+        details.setPadding(0, dp(6), 0, 0);
+        card.addView(details);
         Button open = addButton(card, R.string.view_recipe);
         open.setText(getString(R.string.view_recipe, title));
         open.setOnClickListener(view -> fetchRecipe(model.optLong("id"), caution, open));
@@ -634,6 +649,7 @@ public final class DiscoveryActivity extends AppActivity {
                 stepIndex = 0;
             }
             recipeIndex = index;
+            showingInstructions = false;
             render(Page.RECIPE);
         });
     }
@@ -650,7 +666,7 @@ public final class DiscoveryActivity extends AppActivity {
 
     private void showRecipe() {
         PreviewCatalog.Recipe recipe = recipe();
-        LinearLayout content = editorialPage(recipe.title(), this::goBack);
+        LinearLayout content = page("", this::goBack);
         appBarTitle(getString(R.string.recipe));
         addCaution(content, recipe);
         int photo = liveDetail == null
@@ -659,6 +675,11 @@ public final class DiscoveryActivity extends AppActivity {
         if (photo != 0) {
             foodPhoto(content, photo);
         }
+        LinearLayout title = new LinearLayout(this);
+        title.setOrientation(LinearLayout.VERTICAL);
+        title.setPadding(0, photo == 0 ? 0 : dp(14), 0, 0);
+        content.addView(title);
+        pageHeading(title, recipe.title(), true);
         if (liveDetail != null) {
             String meta = getString(R.string.recipe_minutes, RecipePayload.minutes(liveDetail));
             if (!liveDetail.isNull("est_cost_inr")) {
@@ -675,6 +696,9 @@ public final class DiscoveryActivity extends AppActivity {
             panel(content, getString(R.string.safety_blocked), R.color.app_warning, R.color.app_on_warning)
                 .addView(text(getString(R.string.safety_blocked_description), BODY));
         }
+        Button ingredientTab = modeButton(R.string.ingredient_tab, !showingInstructions);
+        Button instructionTab = modeButton(R.string.instructions_tab, showingInstructions);
+        actionPair(content, ingredientTab, instructionTab);
         LinearLayout ingredients = group(content, personalizedRecipe == null
             ? R.string.recipe_ingredients : R.string.original_ingredients);
         JSONArray ingredientDetails = liveDetail == null ? null : liveDetail.optJSONArray("ingredients");
@@ -716,6 +740,10 @@ public final class DiscoveryActivity extends AppActivity {
             recipeLine(steps, getString(R.string.step_preview, i + 1,
                 step.title().isEmpty() ? step.instruction() : step.title()));
         }
+        ingredients.setVisibility(showingInstructions ? View.GONE : View.VISIBLE);
+        steps.setVisibility(showingInstructions ? View.VISIBLE : View.GONE);
+        ingredientTab.setOnClickListener(view -> selectRecipeTab(false, ingredientTab, instructionTab, ingredients, steps));
+        instructionTab.setOnClickListener(view -> selectRecipeTab(true, ingredientTab, instructionTab, ingredients, steps));
         LinearLayout actions = actionArea();
         attachFeedback(actions);
         int action = deadlines == null ? R.string.start_cooking : R.string.resume_cooking;
@@ -740,6 +768,15 @@ public final class DiscoveryActivity extends AppActivity {
                 }
             });
         }
+    }
+
+    private void selectRecipeTab(boolean instructions, Button ingredientTab, Button instructionTab,
+                                 LinearLayout ingredients, LinearLayout steps) {
+        showingInstructions = instructions;
+        selectModeButton(ingredientTab, !instructions);
+        selectModeButton(instructionTab, instructions);
+        ingredients.setVisibility(instructions ? View.GONE : View.VISIBLE);
+        steps.setVisibility(instructions ? View.VISIBLE : View.GONE);
     }
 
     private void recipeLine(LinearLayout section, String label) {
@@ -898,7 +935,8 @@ public final class DiscoveryActivity extends AppActivity {
         stepContent.setPadding(0, dp(20), 0, 0);
         stepContent.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         content.addView(stepContent);
-        TextView instruction = text(step.instruction(), 22);
+        TextView instruction = text(step.instruction(), 24);
+        instruction.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
         instruction.setLineSpacing(dp(4), 1);
         if (!step.title().isEmpty()) {
             TextView instructionTitle = heading(step.title(), 26);
@@ -912,8 +950,9 @@ public final class DiscoveryActivity extends AppActivity {
         read.setOnClickListener(view -> readAloud(step.instruction()));
         if (cookingNotice != 0) {
             TextView notice = text(getString(cookingNotice), LABEL);
-            notice.setPadding(0, dp(8), 0, dp(4));
-            notice.setTextColor(getColor(R.color.app_secondary));
+            notice.setPadding(0, dp(10), 0, dp(4));
+            notice.setTextColor(getColor(cookingNotice == R.string.prefetch_ready
+                ? R.color.app_primary : R.color.app_secondary));
             content.addView(notice);
         }
         attachFeedback(content);

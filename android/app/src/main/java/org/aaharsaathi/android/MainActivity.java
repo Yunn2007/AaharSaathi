@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -30,6 +31,7 @@ import org.json.JSONObject;
 
 public final class MainActivity extends AppActivity {
     private static final String DRAFT = "preference_draft";
+    private static final String WELCOME_SEEN = "welcome_seen";
 
     private static final String[] DIET_CODES = {"vegetarian", "vegan", "jain", "eggetarian"};
     private static final String[] DIET_LABELS = {"Vegetarian", "Vegan", "Jain", "Eggetarian"};
@@ -52,6 +54,8 @@ public final class MainActivity extends AppActivity {
     private Spinner language;
     private boolean editing;
     private boolean showingSettings;
+    private boolean tasteStep;
+    private Preferences formSnapshot;
     private OnBackInvokedCallback secondaryBack;
 
     @Override
@@ -60,9 +64,12 @@ public final class MainActivity extends AppActivity {
         store = getSharedPreferences(Preferences.STORE, MODE_PRIVATE);
         Bundle draft = state == null ? null : state.getBundle(DRAFT);
         if (draft != null) {
+            tasteStep = state.getBoolean("taste_step");
             showPreferences(Preferences.fromBundle(draft));
         } else if (state != null && state.getBoolean("settings")) {
             showSettings();
+        } else if (!store.getBoolean(WELCOME_SEEN, false)) {
+            showWelcome();
         } else if (store.getBoolean(Preferences.ONBOARDED, false)) {
             showHome();
         } else {
@@ -70,52 +77,115 @@ public final class MainActivity extends AppActivity {
         }
     }
 
+    private void showWelcome() {
+        boolean onboarded = store.getBoolean(Preferences.ONBOARDED, false);
+        editing = false;
+        showingSettings = false;
+        registerSecondaryBack(false);
+        LinearLayout content = page("", null);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        welcomeArtwork(content);
+        TextView title = heading(getString(R.string.welcome_title), 34);
+        title.setGravity(Gravity.CENTER);
+        title.setLetterSpacing(-.035f);
+        title.setPaddingRelative(dp(6), dp(24), dp(6), dp(8));
+        content.addView(title);
+        TextView intro = text(getString(R.string.welcome_body), BODY);
+        intro.setGravity(Gravity.CENTER);
+        intro.setTextColor(getColor(R.color.app_secondary));
+        intro.setPaddingRelative(dp(14), 0, dp(14), dp(8));
+        content.addView(intro);
+        Button start = addButton(actionArea(), onboarded ? R.string.continue_home : R.string.get_started, true);
+        start.setOnClickListener(view -> {
+            if (onboarded) {
+                store.edit().putBoolean(WELCOME_SEEN, true).apply();
+                showHome();
+            } else {
+                tasteStep = false;
+                showPreferences(formSnapshot == null ? Preferences.load(store) : formSnapshot);
+            }
+            revealPage();
+        });
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (editing) {
             state.putBundle(DRAFT, readForm().toBundle());
+            state.putBoolean("taste_step", tasteStep);
         }
         state.putBoolean("settings", showingSettings);
     }
 
     private void showPreferences(Preferences initial) {
         boolean onboarded = store.getBoolean(Preferences.ONBOARDED, false);
+        formSnapshot = initial;
         editing = true;
         showingSettings = false;
-        registerSecondaryBack(onboarded);
-        LinearLayout content = page(R.string.onboarding_title, onboarded ? this::showSettings : null);
-        content.addView(text(getString(R.string.onboarding_intro), BODY));
+        registerSecondaryBack(true);
+        int title = onboarded ? R.string.onboarding_title
+            : tasteStep ? R.string.setup_taste_title : R.string.setup_diet_title;
+        LinearLayout content = editorialPage(getString(title), this::goBack);
+        if (!onboarded) {
+            int step = tasteStep ? 2 : 1;
+            appBarTitle(getString(R.string.setup_progress, step));
+            stepProgress(content, step, 2);
+        }
+        TextView intro = text(getString(onboarded ? R.string.onboarding_intro
+            : tasteStep ? R.string.setup_taste_intro : R.string.setup_diet_intro), BODY);
+        intro.setTextColor(getColor(R.color.app_secondary));
+        intro.setPadding(0, dp(10), 0, dp(6));
+        content.addView(intro);
 
-        LinearLayout dietCard = group(content, R.string.diet);
-        diets = checkboxes(dietCard, DIET_CODES, DIET_LABELS, initial.diets);
-        LinearLayout allergyCard = group(content, R.string.allergens);
-        allergens = checkboxes(allergyCard, ALLERGEN_CODES, ALLERGEN_LABELS, initial.allergens);
-        goal = picker(group(content, R.string.health_goal), R.string.health_goal, GOAL_LABELS,
-            indexOf(GOAL_CODES, initial.goal));
-        spice = slider(group(content, R.string.spice), R.string.spice, initial.spice);
-        sweetness = slider(group(content, R.string.sweetness), R.string.sweetness, initial.sweetness);
-        language = picker(group(content, R.string.language), R.string.language, LANGUAGE_LABELS,
-            indexOf(LANGUAGE_CODES, initial.language));
+        diets = null;
+        allergens = null;
+        goal = null;
+        if (onboarded || !tasteStep) {
+            LinearLayout dietCard = group(content, R.string.diet);
+            diets = checkboxes(dietCard, DIET_CODES, DIET_LABELS, initial.diets);
+            LinearLayout allergyCard = group(content, R.string.allergens);
+            allergens = checkboxes(allergyCard, ALLERGEN_CODES, ALLERGEN_LABELS, initial.allergens);
+        }
+        if (onboarded || tasteStep) {
+            language = picker(group(content, R.string.language), R.string.language, LANGUAGE_LABELS,
+                indexOf(LANGUAGE_CODES, initial.language));
+            goal = picker(group(content, R.string.health_goal), R.string.health_goal, GOAL_LABELS,
+                indexOf(GOAL_CODES, initial.goal));
+            spice = slider(group(content, R.string.spice), R.string.spice, initial.spice);
+            sweetness = slider(group(content, R.string.sweetness), R.string.sweetness, initial.sweetness);
+        }
 
-        Button save = addButton(actionArea(), R.string.save, true);
-        save.setOnClickListener(view -> {
+        Button action = addButton(actionArea(), onboarded ? R.string.save
+            : tasteStep ? R.string.open_kitchen : R.string.continue_setup, true);
+        action.setOnClickListener(view -> {
             Preferences preferences = readForm();
+            if (!onboarded && !tasteStep) {
+                tasteStep = true;
+                showPreferences(preferences);
+                revealPage();
+                return;
+            }
             preferences.save(store);
+            store.edit().putBoolean(WELCOME_SEEN, true).apply();
             if (onboarded) {
                 showSettings();
                 syncProfile();
             } else {
                 showHome();
+                revealPage();
             }
         });
     }
 
     private Preferences readForm() {
         return new Preferences(
-            selected(diets), selected(allergens), GOAL_CODES[goal.getSelectedItemPosition()],
-            spice.getProgress() + 1, sweetness.getProgress() + 1,
-            LANGUAGE_CODES[language.getSelectedItemPosition()]
+            diets == null ? formSnapshot.diets : selected(diets),
+            allergens == null ? formSnapshot.allergens : selected(allergens),
+            goal == null ? formSnapshot.goal : GOAL_CODES[goal.getSelectedItemPosition()],
+            goal == null ? formSnapshot.spice : spice.getProgress() + 1,
+            goal == null ? formSnapshot.sweetness : sweetness.getProgress() + 1,
+            goal == null ? formSnapshot.language : LANGUAGE_CODES[language.getSelectedItemPosition()]
         );
     }
 
@@ -147,12 +217,14 @@ public final class MainActivity extends AppActivity {
         if (!"none".equals(preferences.goal)) {
             labels.add(GOAL_LABELS[indexOf(GOAL_CODES, preferences.goal)]);
         }
-        Button preferencesButton = button(labels.isEmpty() ? getString(R.string.edit) : String.join(" · ", labels), false);
-        preferencesButton.setOnClickListener(view -> showPreferences(preferences));
-        leadingIcon(preferencesButton, R.drawable.ic_settings);
-        LinearLayout.LayoutParams preferencesSpace = new LinearLayout.LayoutParams(-2, -2);
-        preferencesSpace.topMargin = dp(12);
-        content.addView(preferencesButton, preferencesSpace);
+        if (!labels.isEmpty()) {
+            Button preferencesButton = button(String.join(" · ", labels), false);
+            preferencesButton.setOnClickListener(view -> showPreferences(preferences));
+            leadingIcon(preferencesButton, R.drawable.ic_settings);
+            LinearLayout.LayoutParams preferencesSpace = new LinearLayout.LayoutParams(-2, -2);
+            preferencesSpace.topMargin = dp(12);
+            content.addView(preferencesButton, preferencesSpace);
+        }
         LinearLayout ideas = group(content, R.string.recipe_ideas);
         loadIdeas(ideas);
         navigation(actionArea(), new int[]{R.string.home, R.string.discover, R.string.cook, R.string.profile},
@@ -308,6 +380,15 @@ public final class MainActivity extends AppActivity {
     private void goBack() {
         if (showingSettings) {
             showHome();
+        } else if (!store.getBoolean(Preferences.ONBOARDED, false)) {
+            if (tasteStep) {
+                Preferences draft = readForm();
+                tasteStep = false;
+                showPreferences(draft);
+            } else {
+                formSnapshot = readForm();
+                showWelcome();
+            }
         } else {
             showSettings();
         }
@@ -317,7 +398,7 @@ public final class MainActivity extends AppActivity {
     @SuppressLint("GestureBackNavigation") // Android 13+ uses the dispatcher above.
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (showingSettings || (editing && store.getBoolean(Preferences.ONBOARDED, false))) {
+        if (showingSettings || editing) {
             goBack();
         } else {
             super.onBackPressed();
@@ -377,12 +458,23 @@ public final class MainActivity extends AppActivity {
     private Map<String, CheckBox> checkboxes(LinearLayout card, String[] codes, String[] labels,
                                             Set<String> selected) {
         Map<String, CheckBox> options = new LinkedHashMap<>();
+        boolean columns = getResources().getConfiguration().screenWidthDp >= 360
+            && getResources().getConfiguration().fontScale <= 1.25f;
+        LinearLayout row = null;
         for (int i = 0; i < codes.length; i++) {
             CheckBox box = new CheckBox(this);
             box.setText(labels[i]);
             box.setMinHeight(dp(48));
             box.setChecked(selected.contains(codes[i]));
-            card.addView(box);
+            if (columns) {
+                if (i % 2 == 0) {
+                    row = new LinearLayout(this);
+                    card.addView(row);
+                }
+                row.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
+            } else {
+                card.addView(box);
+            }
             options.put(codes[i], box);
         }
         return options;

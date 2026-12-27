@@ -1,5 +1,17 @@
 <resources>
     <string name="app_name">AaharSaathi</string>
+    <string name="welcome_title">Cook with what you have</string>
+    <string name="welcome_body">Find a recipe from your ingredients and let Anjali guide you through each step.</string>
+    <string name="get_started">Get started</string>
+    <string name="continue_home">Continue to Home</string>
+    <string name="setup_progress">Kitchen setup · %1$d of 2</string>
+    <string name="setup_diet_title">What do you avoid?</string>
+    <string name="setup_diet_intro">Select any dietary rules or allergens you want the app to filter out.</string>
+    <string name="setup_taste_title">Make it your own</string>
+    <string name="setup_taste_intro">Choose a cooking language and set your tastes. You can change these anytime.</string>
+    <string name="continue_setup">Continue</string>
+    <string name="open_kitchen">Open my kitchen</string>
+    <string name="instructions_tab">Instructions</string>
     <string name="onboarding_title">Cooking preferences</string>
     <string name="onboarding_intro">Choose what to avoid and how you like to cook.</string>
     <string name="diet">Dietary rules</string>

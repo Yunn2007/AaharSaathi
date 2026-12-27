@@ -109,16 +109,19 @@ abstract class AppActivity extends Activity {
         screen.addView(content);
 
         if (!title.isEmpty()) {
-            TextView heading = heading(title, HEADLINE);
-            if (editorial) {
-                heading.setTypeface(Typeface.create("serif", Typeface.NORMAL));
-                heading.setTextSize(36);
-            }
-            heading.setPadding(0, 0, 0, dp(8));
-            content.addView(heading);
+            pageHeading(content, title, editorial);
         }
         setContentView(root);
         return content;
+    }
+
+    void pageHeading(LinearLayout parent, String title, boolean prominent) {
+        TextView label = heading(title, prominent ? 34 : HEADLINE);
+        if (prominent) {
+            label.setLetterSpacing(-.035f);
+        }
+        label.setPadding(0, 0, 0, dp(8));
+        parent.addView(label);
     }
 
     private LinearLayout appBar(Runnable up) {
@@ -159,6 +162,18 @@ abstract class AppActivity extends Activity {
         reveal(content, 7, 200);
     }
 
+    void welcomeArtwork(LinearLayout parent) {
+        ImageView artwork = new ImageView(this);
+        artwork.setImageResource(R.drawable.welcome_cook);
+        artwork.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        artwork.setBackground(shape(R.color.app_clay, 30, 0));
+        artwork.setPadding(dp(16), dp(12), dp(16), dp(12));
+        artwork.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int viewport = getResources().getConfiguration().screenHeightDp;
+        int height = Math.max(166, Math.min(330, Math.round(viewport * .40f)));
+        parent.addView(artwork, new LinearLayout.LayoutParams(MATCH, dp(height)));
+    }
+
     void kitchenHero(LinearLayout parent, Runnable discover) {
         FrameLayout hero = new FrameLayout(this);
         hero.setBackground(shape(R.color.app_primary, 18, 0));
@@ -195,11 +210,23 @@ abstract class AppActivity extends Activity {
 
     Button modeButton(int label, boolean selected) {
         Button mode = button(getString(label), false);
-        styleButton(mode, selected ? R.color.app_primary_container : R.color.app_panel,
-            selected ? R.color.app_primary : R.color.app_ink, selected ? R.color.app_primary : R.color.app_divider,
+        selectModeButton(mode, selected);
+        return mode;
+    }
+
+    Button textAction(int label) {
+        Button button = button(getString(label), false);
+        styleButton(button, R.color.app_surface, R.color.app_primary, 0, 12, false);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setPaddingRelative(dp(4), dp(6), dp(8), dp(6));
+        return button;
+    }
+
+    void selectModeButton(Button mode, boolean selected) {
+        styleButton(mode, selected ? R.color.app_clay : R.color.app_panel,
+            R.color.app_ink, selected ? R.color.app_action : R.color.app_divider,
             12, false);
         mode.setSelected(selected);
-        return mode;
     }
 
     void stepProgress(LinearLayout parent, int current, int total) {
@@ -315,8 +342,8 @@ abstract class AppActivity extends Activity {
         button.setAllCaps(false);
         button.setMinimumHeight(dp(48));
         button.setPaddingRelative(dp(16), dp(10), dp(16), dp(10));
-        styleButton(button, primary ? R.color.app_primary : R.color.app_panel,
-            primary ? R.color.app_on_primary : R.color.app_ink,
+        styleButton(button, primary ? R.color.app_action : R.color.app_panel,
+            primary ? R.color.app_on_action : R.color.app_ink,
             primary ? 0 : R.color.app_outline, 12, primary);
         return button;
     }
@@ -429,9 +456,9 @@ abstract class AppActivity extends Activity {
         int[] focused = {android.R.attr.state_focused};
         StateListDrawable background = new StateListDrawable();
         background.addState(disabled, shape(R.color.app_divider, radius, 0));
-        background.addState(focused, shape(fill, radius, primary ? R.color.app_on_primary : R.color.app_primary));
+        background.addState(focused, shape(fill, radius, primary ? R.color.app_on_action : R.color.app_primary));
         background.addState(new int[0], shape(fill, radius, border));
-        int ripple = primary ? R.color.app_on_primary_ripple : R.color.app_ripple;
+        int ripple = primary ? R.color.app_action_ripple : R.color.app_ripple;
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(getColor(ripple)),
             background, shape(R.color.app_on_primary, radius, 0)));
         button.setTextColor(new ColorStateList(new int[][]{disabled, new int[0]},
