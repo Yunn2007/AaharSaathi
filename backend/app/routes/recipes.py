@@ -168,8 +168,8 @@ async def search_recipes(
 class MatchIngredientsRequest(BaseModel):
     ingredients: list[str] = Field(..., min_length=1, max_length=50)
     user_id: str | None = Field(default=None, max_length=128)
-    sim_threshold: float = Field(default=0.4, ge=0.1, le=1.0)
-    max_missing: int = Field(default=2, ge=0, le=5)
+    sim_threshold: float = Field(default=0.45, ge=0.1, le=1.0)
+    max_missing: int = Field(default=3, ge=0, le=5)
     apply_dietary_filter: bool = True
 
     @field_validator("ingredients")

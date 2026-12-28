@@ -25,7 +25,17 @@ VALID_DIET_TAGS: frozenset[str] = frozenset(
 )
 
 VALID_ALLERGENS: frozenset[str] = frozenset(
-    {"dairy", "peanuts", "tree_nuts", "gluten", "soy", "eggs", "fish", "sesame"}
+    {
+        "dairy",
+        "peanuts",
+        "tree_nuts",
+        "gluten",
+        "soy",
+        "eggs",
+        "fish",
+        "shellfish",
+        "sesame",
+    }
 )
 
 # Stay safely under Vercel's 4.5 MB serverless request payload cap
