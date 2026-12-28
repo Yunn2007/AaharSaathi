@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from typing import Any
 
 import httpx
+
+from app.services.voice_router import build_prism_payload, parse_prism_response
 
 DEFAULT_BASE_URL = "https://api.sarvam.ai"
 _PLACEHOLDER_KEY = "your-sarvam-api-key"
@@ -403,6 +406,43 @@ class SarvamClient:
         text: str,
         *,
         candidates: list[str] | None = None,
+        model: str = "sarvam-prism",
+        temperature: float = 0.0,  # kept for signature compatibility; /v2/systemone forbids it
+        max_tokens: int = 96,  # kept for signature compatibility; /v2/systemone forbids it
     ) -> dict[str, Any]:
-        """Stub for Day 4 intent routing via Sarvam Prism."""
-        raise NotImplementedError("route_prism is scheduled for Phase 4.")
+        """Classify a spoken kitchen command via Sarvam Prism (POST /v2/systemone)."""
+        _ = (temperature, max_tokens)
+        cleaned_text = (text or "").strip()
+        if not cleaned_text:
+            raise ValueError("route_prism text must be non-empty.")
+
+        endpoint = "/v2/systemone"
+        payload = build_prism_payload(
+            cleaned_text,
+            candidates=candidates,
+            model=model,
+        )
+
+        start = time.perf_counter()
+        data = await self._post_json(endpoint, payload)
+        latency_ms = int((time.perf_counter() - start) * 1000)
+
+        answers = data.get("answers")
+        intent_ans = answers.get("intent") if isinstance(answers, dict) else None
+        choice = intent_ans.get("choice") if isinstance(intent_ans, dict) else None
+        if not isinstance(choice, str) or not choice.strip():
+            raise SarvamAPIError(
+                "Sarvam Prism returned empty answers.intent.choice",
+                status_code=200,
+                endpoint=endpoint,
+                body=_sanitize_body(str(data), self._api_key),
+            )
+
+        parsed = parse_prism_response(
+            data,
+            original_text=cleaned_text,
+            candidates=candidates,
+        )
+        parsed["model"] = model
+        parsed["latency_ms"] = latency_ms
+        return parsed
