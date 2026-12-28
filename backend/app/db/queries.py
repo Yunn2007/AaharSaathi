@@ -286,12 +286,47 @@ def format_recipe_detail(recipe: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+# Focal proteins, doughs, and meal bases used to prioritize dishes that actually
+# feature the user's headline ingredients (e.g. 'chicken' + 'rice' -> Chicken Pulao,
+# NOT Jeera Rice; 'maida' + veggies -> Veg Pizza / Momos, NOT Tomato Rasam).
+PRIMARY_INGREDIENTS: frozenset[str] = frozenset(
+    {
+        "chicken",
+        "mutton",
+        "prawns",
+        "rohu fish",
+        "egg",
+        "paneer",
+        "soy chunks",
+        "bread",
+        "pav",
+        "maida",
+        "noodles",
+        "peanut butter",
+        "sabudana",
+        "oats",
+        "ragi flour",
+        "rajma",
+        "chickpeas",
+        "toor dal",
+        "moong dal",
+        "masoor dal",
+        "whole green moong",
+        "chana dal",
+        "poha",
+        "semolina",
+        "makhana",
+    }
+)
+
+
 def run_mode_b_match(
     ingredients: list[str],
     *,
     user_id: str | None = None,
-    sim_threshold: float = 0.4,
-    max_missing: int = 2,
+    sim_threshold: float = 0.45,
+    max_missing: int = 3,
+    max_upgrades: int = 12,
     apply_dietary_filter: bool = True,
 ) -> dict[str, Any]:
     """Shared Mode B fridge-to-recipe fuzzy matcher (reused by Teammate 1 & 2).
@@ -299,7 +334,13 @@ def run_mode_b_match(
     Resolves raw/transliterated tokens via Supabase `match_ingredient_tokens`
     (`pg_trgm`), excludes pantry staples (`is_pantry_basic=TRUE`) from missing
     counts, optionally enforces Stage 1 deterministic dietary/allergen filters,
-    and returns verified-first `immediately_cookable` and `upgrade_suggestions`.
+    and ranks dishes by:
+      1. Verified catalog status (`is_verified DESC`)
+      2. Primary/protein/base ingredient coverage (so 'chicken + rice' puts
+         chicken-and-rice dishes above plain Jeera Rice, and 'maida + veggies'
+         puts pizza/momos above Tomato Rasam)
+      3. Blended user-input + recipe coverage score
+      4. Fewest missing non-pantry ingredients
     """
     cleaned_tokens: list[str] = []
     seen: set[str] = set()
@@ -359,6 +400,17 @@ def run_mode_b_match(
         for row in (ing_res.data or [])
     }
 
+    user_non_pantry_ids = {
+        ing_id
+        for ing_id in available_ids
+        if ing_id in ing_meta and not ing_meta[ing_id][1]
+    }
+    user_primary_ids = {
+        ing_id
+        for ing_id in user_non_pantry_ids
+        if ing_meta[ing_id][0] in PRIMARY_INGREDIENTS
+    }
+
     recipes_res = (
         client.table("recipes")
         .select(
@@ -369,8 +421,12 @@ def run_mode_b_match(
         .execute()
     )
 
-    immediately_cookable: list[dict[str, Any]] = []
+    raw_cookable: list[dict[str, Any]] = []
     upgrade_suggestions: list[dict[str, Any]] = []
+    # Track strong matches so we can demote single-ingredient side dishes (e.g.
+    # Tomato Rasam on ['maida','onion','tomato','capsicum'] or Jeera Rice on
+    # ['chicken','rice']) when dishes using the user's headline ingredients exist.
+    any_primary_matched = False
 
     for recipe in recipes_res.data or []:
         if filter_applied:
@@ -396,42 +452,109 @@ def run_mode_b_match(
 
         missing_ids = [ing_id for ing_id in req_ids if ing_id not in available_ids]
         missing_count = len(missing_ids)
-        match_score = len(matched_ids) / len(req_ids)
 
-        if missing_count == 0 or missing_count <= max_missing:
-            card = format_recipe_summary(recipe, match_score=match_score)
-            card["matched_ingredients"] = sorted(ing_meta[i][0] for i in matched_ids)
-            card["missing_ingredients"] = sorted(ing_meta[i][0] for i in missing_ids)
-            card["missing_count"] = missing_count
+        primary_match_count = len(set(matched_ids) & user_primary_ids)
+        user_coverage = len(matched_ids) / max(1, len(user_non_pantry_ids))
+        recipe_coverage = len(matched_ids) / len(req_ids)
+        primary_bonus = (
+            0.12 * (primary_match_count / len(user_primary_ids))
+            if user_primary_ids and primary_match_count > 0
+            else 0.0
+        )
+        match_score = min(
+            1.0,
+            round(0.55 * user_coverage + 0.33 * recipe_coverage + primary_bonus, 3),
+        )
 
-            if missing_count == 0:
-                immediately_cookable.append(card)
-            else:
-                upgrade_suggestions.append(card)
+        # Allow up to 4 missing items when a dish uses >= 75% (and >= 2) of the
+        # user's non-pantry items (e.g. Chicken Biryani / Chicken Fried Rice on
+        # ['chicken','rice'], or Grilled Chicken Sandwich on ['chicken','bread']).
+        effective_max_missing = (
+            max(max_missing, 4)
+            if len(matched_ids) >= 2 and user_coverage >= 0.75
+            else max_missing
+        )
+        if missing_count > effective_max_missing:
+            continue
+
+        if primary_match_count > 0:
+            any_primary_matched = True
+
+        card = format_recipe_summary(recipe, match_score=match_score)
+        card["matched_ingredients"] = sorted(ing_meta[i][0] for i in matched_ids)
+        card["missing_ingredients"] = sorted(ing_meta[i][0] for i in missing_ids)
+        card["missing_count"] = missing_count
+        card["user_coverage"] = round(user_coverage, 3)
+        card["matched_primary_count"] = primary_match_count
+
+        if missing_count == 0:
+            raw_cookable.append(card)
+        else:
+            upgrade_suggestions.append(card)
+
+    immediately_cookable: list[dict[str, Any]] = []
+    demoted_cookable: list[dict[str, Any]] = []
+    has_multi_user_match = any(
+        len(r["matched_ingredients"]) >= 2
+        for r in (raw_cookable + upgrade_suggestions)
+    )
+    for card in raw_cookable:
+        ignores_primary = any_primary_matched and card["matched_primary_count"] == 0
+        tiny_partial_side = (
+            len(user_non_pantry_ids) >= 3
+            and len(card["matched_ingredients"]) == 1
+            and card["user_coverage"] < 0.5
+            and has_multi_user_match
+        )
+        if ignores_primary or tiny_partial_side:
+            demoted_cookable.append(card)
+        else:
+            immediately_cookable.append(card)
 
     immediately_cookable.sort(
         key=lambda r: (
             not r["is_verified"],
+            -r["matched_primary_count"],
+            -r["user_coverage"],
             -r["match_score"],
             -len(r["matched_ingredients"]),
             r["title"].lower(),
         )
     )
-    upgrade_suggestions.sort(
+
+    upgrade_suggestions.extend(demoted_cookable)
+    # If the user gave >= 2 non-pantry items and we have strong dishes that use
+    # more than 1 item, drop noisy 1-item non-primary matches when ranking upgrades
+    # only if enough better matches already exist.
+    strong_upgrades = [
+        r
+        for r in upgrade_suggestions
+        if (r["matched_primary_count"] > 0 or len(r["matched_ingredients"]) >= 2)
+    ]
+    if len(user_non_pantry_ids) >= 2 and (len(immediately_cookable) + len(strong_upgrades)) >= 3:
+        upgrade_pool = strong_upgrades
+    else:
+        upgrade_pool = upgrade_suggestions
+
+    upgrade_pool.sort(
         key=lambda r: (
             not r["is_verified"],
-            r["missing_count"],
+            -r["matched_primary_count"],
+            -r["user_coverage"],
             -r["match_score"],
+            r["missing_count"],
             r["title"].lower(),
         )
     )
 
+    # Strip internal ranking-only flags? Keeping user_coverage & matched_primary_count
+    # is safe for Android (optJSON*) and helpful for debugging/transparency.
     return {
         "normalized_tokens": normalized_tokens,
         "unmatched_tokens": unmatched_tokens,
         "dietary_filter_applied": filter_applied,
         "immediately_cookable": immediately_cookable,
-        "upgrade_suggestions": upgrade_suggestions,
+        "upgrade_suggestions": upgrade_pool[:max_upgrades],
     }
 
 

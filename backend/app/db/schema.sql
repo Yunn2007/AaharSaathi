@@ -177,3 +177,24 @@ GRANT USAGE ON SCHEMA public TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO service_role;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
 GRANT EXECUTE ON FUNCTION match_ingredient_tokens(TEXT[], REAL) TO service_role;
+
+-- 8. Additional Performance Indexes (Day 4 perf(db))
+-- Speeds up Mode B pantry filtering, dietary/swap checks, regional browsing,
+-- verified-first catalog queries, and language cache warmup.
+CREATE INDEX IF NOT EXISTS idx_norm_ing_is_pantry_basic
+    ON normalized_ingredients (is_pantry_basic);
+
+CREATE INDEX IF NOT EXISTS idx_norm_ing_diet_flags
+    ON normalized_ingredients (is_veg, is_vegan, is_jain, is_eggetarian);
+
+CREATE INDEX IF NOT EXISTS idx_recipes_cuisine_lower
+    ON recipes (LOWER(cuisine));
+
+CREATE INDEX IF NOT EXISTS idx_recipes_verified_created
+    ON recipes (is_verified DESC, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_recipe_translations_lang_goal
+    ON recipe_translations (lang, health_goal);
+
+CREATE INDEX IF NOT EXISTS idx_user_profiles_preferred_lang
+    ON user_profiles (preferred_lang);
