@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 from app.db.constants import MAX_UPLOAD_BYTES
 from app.db.queries import (
+    evaluate_recipe_safety,
+    fetch_user_safety_profile,
     find_similar_recipe,
     format_recipe_detail,
     run_mode_b_match,
@@ -307,6 +312,194 @@ async def identify_finished_dish(
         }
 
 
+def _build_mode_b_fallback_prompt(
+    ingredients: list[str],
+    *,
+    hard_diet_tags: list[str],
+    excluded_allergens: list[str],
+) -> str:
+    ing_list = ", ".join(ingredients)
+    constraints: list[str] = []
+    if hard_diet_tags:
+        constraints.append(f"Strictly satisfy diet tags: {', '.join(hard_diet_tags)}.")
+    if excluded_allergens:
+        constraints.append(
+            f"Strictly avoid allergens: {', '.join(excluded_allergens)}."
+        )
+    constraint_block = (
+        "\nDietary & safety rules:\n- " + "\n- ".join(constraints)
+        if constraints
+        else ""
+    )
+    return (
+        f"The user has these ingredients at home: {ing_list}.\n"
+        "Assume everyday Indian pantry staples (salt, water, oil, turmeric, red chili powder, "
+        "cumin, coriander powder, garam masala, green chili, ginger, garlic, coriander leaves, lemon) "
+        "are already available.\n"
+        "Suggest 2 practical, popular STANDALONE dishes that actually feature MOST of the listed "
+        "ingredients together (for example, maida + veggies -> homemade pizza/flatbread/momos, "
+        "bread + peanut butter -> sandwich/toast, chicken + rice -> pulao/fried rice/biryani). "
+        "Do NOT suggest thin accompaniments like rasam, raita, or chutney as main dishes."
+        f"{constraint_block}\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        "{\n"
+        '  "recipes": [\n'
+        "    {\n"
+        '      "title": string,\n'
+        '      "cuisine": string,\n'
+        '      "prep_time_min": integer,\n'
+        '      "cook_time_min": integer,\n'
+        '      "servings": integer,\n'
+        '      "missing_ingredients": [string],\n'
+        '      "ingredients": [{"name": string, "quantity": string, "is_pantry_basic": boolean}],\n'
+        '      "steps": [{"step": integer, "instruction": string, "timer_sec": integer}]\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        "Keep ingredient names simple canonical lowercase English. Every step must have a non-negative timer_sec integer."
+    )
+
+
+def _should_trigger_mode_b_fallback(
+    match_result: dict[str, Any],
+    deduped_tokens: list[str],
+) -> bool:
+    cookable = list(match_result.get("immediately_cookable") or [])
+    if cookable:
+        return False
+    upgrades = list(match_result.get("upgrade_suggestions") or [])
+    if len(upgrades) < 2:
+        return True
+    non_pantry_count = sum(
+        1
+        for tok in (match_result.get("normalized_tokens") or [])
+        if not tok.get("is_pantry_basic")
+    )
+    unmatched_count = len(match_result.get("unmatched_tokens") or [])
+    effective_user_items = non_pantry_count + unmatched_count
+    if effective_user_items >= 2:
+        max_matched = max(
+            (len(r.get("matched_ingredients") or []) for r in upgrades),
+            default=0,
+        )
+        if max_matched < 2:
+            return True
+    return len(deduped_tokens) >= 2 and unmatched_count >= 1 and not upgrades
+
+
+async def _generate_mode_b_fallback_cards(
+    ingredients: list[str],
+    *,
+    user_id: str | None,
+    existing_ids: set[int],
+) -> list[dict[str, Any]]:
+    hard_diet_tags: list[str] = []
+    excluded_allergens: list[str] = []
+    filter_applied = False
+    if user_id:
+        hard_diet_tags, excluded_allergens, filter_applied = fetch_user_safety_profile(
+            user_id
+        )
+
+    prompt = _build_mode_b_fallback_prompt(
+        ingredients,
+        hard_diet_tags=hard_diet_tags,
+        excluded_allergens=excluded_allergens,
+    )
+    async with SarvamClient() as sarvam:
+        llm_res = await sarvam.chat_105b(
+            messages=[{"role": "user", "content": prompt}],
+            model="sarvam-105b",
+            temperature=0.3,
+            max_tokens=1600,
+            reasoning_effort="none",
+            response_format={"type": "json_object"},
+        )
+
+    parsed = parse_json_object(str(llm_res.get("content", "")))
+    raw_recipes = parsed.get("recipes")
+    if not isinstance(raw_recipes, list):
+        return []
+
+    cards: list[dict[str, Any]] = []
+    for gen in raw_recipes[:2]:
+        if not isinstance(gen, dict):
+            continue
+        title = str(gen.get("title") or "").strip()
+        raw_ings = gen.get("ingredients")
+        raw_steps = gen.get("steps")
+        if not title or not isinstance(raw_ings, list) or not isinstance(raw_steps, list):
+            continue
+        if title.islower():
+            title = title.title()
+        cuisine_str = str(gen.get("cuisine") or "Indian").strip()
+        if cuisine_str.islower():
+            cuisine_str = cuisine_str.title()
+
+        saved = save_fallback_recipe(
+            title=title,
+            ingredients=[item for item in raw_ings if isinstance(item, dict)],
+            steps=[item for item in raw_steps if isinstance(item, dict)],
+            cuisine=cuisine_str,
+            prep_time_min=int(gen.get("prep_time_min") or 10),
+            cook_time_min=int(gen.get("cook_time_min") or 15),
+            servings=max(1, int(gen.get("servings") or 2)),
+            source_url=None,
+            similarity_threshold=0.75,
+        )
+        recipe = saved["recipe"]
+        recipe_id = int(recipe["id"])
+        if recipe_id in existing_ids:
+            continue
+
+        if filter_applied:
+            is_safe, _, _ = evaluate_recipe_safety(
+                recipe, hard_diet_tags, excluded_allergens
+            )
+            if not is_safe:
+                continue
+
+        recipe_ing_names = {
+            str(i.get("name", "")).strip().lower()
+            for i in (recipe.get("ingredients") or [])
+            if isinstance(i, dict)
+        }
+        matched_user = [
+            tok
+            for tok in ingredients
+            if any(tok in name or name in tok for name in recipe_ing_names)
+        ] or list(ingredients)
+        missing = [
+            str(m).strip().lower()
+            for m in (gen.get("missing_ingredients") or [])
+            if str(m).strip()
+        ]
+        existing_ids.add(recipe_id)
+        is_verified = bool(recipe.get("is_verified", False))
+        cards.append(
+            {
+                "id": recipe_id,
+                "title": recipe["title"],
+                "slug": recipe["slug"],
+                "cuisine": recipe.get("cuisine", "Indian"),
+                "prep_time_min": int(recipe.get("prep_time_min", 0)),
+                "cook_time_min": int(recipe.get("cook_time_min", 0)),
+                "servings": int(recipe.get("servings", 2)),
+                "est_cost_inr": recipe.get("est_cost_inr"),
+                "swiggy_avg_cost_inr": recipe.get("swiggy_avg_cost_inr"),
+                "diet_tags": list(recipe.get("diet_tags") or []),
+                "allergens": list(recipe.get("allergens") or []),
+                "is_verified": is_verified,
+                "show_caution_banner": not is_verified,
+                "match_score": round(len(matched_user) / max(1, len(ingredients)), 3),
+                "matched_ingredients": matched_user,
+                "missing_ingredients": missing,
+                "missing_count": len(missing),
+            }
+        )
+    return cards
+
+
 async def discover_from_fridge(
     *,
     image_bytes: bytes | None = None,
@@ -318,7 +511,7 @@ async def discover_from_fridge(
     user_id: str | None = None,
     lang: str = "en",
 ) -> dict[str, Any]:
-    """Mode B: Extract ingredients from image/audio/text and delegate to run_mode_b_match."""
+    """Mode B: Extract ingredients from image/audio/text, match catalog, and fallback via AI if sparse."""
     extracted_tokens: list[str] = []
     input_type: str
 
@@ -389,10 +582,39 @@ async def discover_from_fridge(
         user_id=user_id,
         apply_dietary_filter=bool(user_id),
     )
+
+    ai_fallback_used = False
+    fallback_recipes_added = 0
+    if _should_trigger_mode_b_fallback(match_result, deduped_tokens):
+        existing_ids = {
+            int(r["id"])
+            for r in (
+                list(match_result.get("immediately_cookable") or [])
+                + list(match_result.get("upgrade_suggestions") or [])
+            )
+        }
+        try:
+            fallback_cards = await _generate_mode_b_fallback_cards(
+                deduped_tokens,
+                user_id=user_id,
+                existing_ids=existing_ids,
+            )
+            if fallback_cards:
+                ai_fallback_used = True
+                fallback_recipes_added = len(fallback_cards)
+                match_result["upgrade_suggestions"] = (
+                    list(match_result.get("upgrade_suggestions") or []) + fallback_cards
+                )
+        except Exception as exc:
+            # Never fail Mode B matching if optional AI fallback is unavailable
+            logger.warning("Mode B AI fallback skipped: %s: %s", type(exc).__name__, exc)
+
     return {
         "mode": "mode_b",
         "input_type": input_type,
         "extracted_raw_tokens": deduped_tokens,
+        "ai_fallback_used": ai_fallback_used,
+        "fallback_recipes_added": fallback_recipes_added,
         **match_result,
     }
 
