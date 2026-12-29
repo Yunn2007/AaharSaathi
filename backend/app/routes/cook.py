@@ -64,14 +64,22 @@ class PrefetchRequest(BaseModel):
 
 
 def _fetch_recipe_or_404(recipe_id: int) -> dict[str, Any]:
-    client = get_supabase_client()
-    response = (
-        client.table("recipes")
-        .select("*")
-        .eq("id", recipe_id)
-        .limit(1)
-        .execute()
-    )
+    try:
+        client = get_supabase_client()
+        response = (
+            client.table("recipes")
+            .select("*")
+            .eq("id", recipe_id)
+            .limit(1)
+            .execute()
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to fetch recipe: {type(exc).__name__}: {exc}",
+        ) from exc
     rows = response.data or []
     if not rows:
         raise HTTPException(status_code=404, detail=f"Recipe {recipe_id} not found.")
