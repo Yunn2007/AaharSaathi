@@ -398,6 +398,7 @@ def _build_personalization_messages(
     sweetness_level: int,
     hard_diet_tags: list[str],
     excluded_allergens: list[str],
+    protein_target_grams: int | None = None,
     violation_feedback: list[str] | None = None,
 ) -> list[dict[str, str]]:
     system_prompt = (
@@ -411,6 +412,10 @@ def _build_personalization_messages(
         '"swaps": [{"original": "<item>", "replacement": "<safe item>", "reason": "<why>"}], '
         '"patched_steps": [{"step": <int>, "instruction": "<updated instruction>"}]}'
     )
+    if protein_target_grams is not None and health_goal == "high_protein":
+        system_prompt += (
+            f"\nTarget approximately {protein_target_grams}g protein per serving."
+        )
 
     constraints: dict[str, Any] = {
         "recipe_title": title,
@@ -422,6 +427,8 @@ def _build_personalization_messages(
         "ingredients": ingredients,
         "steps": steps,
     }
+    if protein_target_grams is not None and health_goal == "high_protein":
+        constraints["protein_target_grams"] = protein_target_grams
     user_content = json.dumps(constraints, ensure_ascii=False)
     if violation_feedback:
         user_content += (
@@ -519,6 +526,7 @@ async def personalize_recipe(
     health_goal: str,
     spice_level: int = 3,
     sweetness_level: int = 3,
+    protein_target_grams: int | None = None,
     sarvam_client: SarvamClient | None = None,
     supabase_client: Any = None,
 ) -> dict[str, Any]:
@@ -572,6 +580,7 @@ async def personalize_recipe(
             sweetness_level=sweetness_level,
             hard_diet_tags=hard_diet_tags,
             excluded_allergens=excluded_allergens,
+            protein_target_grams=protein_target_grams,
         )
         tweak_summary, swaps, patched_steps = await _call_llm_for_patch(client, messages)
         valid, reasons = validate_swaps_against_exclusions(
@@ -592,6 +601,7 @@ async def personalize_recipe(
                 sweetness_level=sweetness_level,
                 hard_diet_tags=hard_diet_tags,
                 excluded_allergens=excluded_allergens,
+                protein_target_grams=protein_target_grams,
                 violation_feedback=reasons,
             )
             tweak_summary, swaps, patched_steps = await _call_llm_for_patch(

@@ -392,6 +392,62 @@ def test_voice_command_stage_1_dietary_violation_blocks_before_ai() -> None:
     mocked_cls.assert_not_called()
 
 
+def test_voice_command_text_only_skips_stt_and_returns_200() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/speech-to-text":
+            raise AssertionError("STT must be skipped when text is provided without audio.")
+        if request.url.path == "/v2/systemone":
+            return httpx.Response(200, json=_prism_decision_json("cooking_qa", confidence=0.92))
+        if request.url.path == "/v2/chat/completions":
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": "Use roasted chana dal or pumpkin seeds."}}]},
+            )
+        if request.url.path == "/text-to-speech":
+            return httpx.Response(200, json={"audios": ["RkFLRV9NUDM="]})
+        raise AssertionError(f"Unexpected endpoint: {request.url.path}")
+
+    transport = httpx.MockTransport(handler)
+    real_cls = SarvamClient
+
+    def client_factory(*args: Any, **kwargs: Any) -> SarvamClient:
+        return real_cls(api_key="test-key", transport=transport)
+
+    with (
+        patch("app.routes.cook._fetch_recipe_or_404", return_value=_SAMPLE_RECIPE),
+        patch("app.routes.cook.assert_recipe_safe_for_user", return_value=None),
+        patch("app.routes.cook.fetch_user_safety_profile", return_value=(None, [], {})),
+        patch("app.routes.cook.SarvamClient", side_effect=client_factory),
+    ):
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/cook/voice-command",
+            data={
+                "recipe_id": "101",
+                "current_step": "1",
+                "lang": "en",
+                "text": "what can I use instead of peanuts",
+            },
+        )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["path"] == "path_2"
+    assert data["intent"] == "cooking_qa"
+    assert data["transcript"] == "what can I use instead of peanuts"
+    assert "chana dal" in (data["answer_text"] or "").lower()
+
+
+def test_voice_command_requires_audio_or_text() -> None:
+    client = TestClient(app)
+    resp = client.post(
+        "/api/v1/cook/voice-command",
+        data={"recipe_id": "101", "current_step": "1", "lang": "en"},
+    )
+    assert resp.status_code == 400
+    assert "audio" in resp.json()["detail"].lower()
+
+
 # ---------------------------------------------------------------------------
 # Live non-destructive Sarvam Prism routing & latency benchmark gate
 # ---------------------------------------------------------------------------
