@@ -29,12 +29,14 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Custom Siri/Bixby-inspired in-app "Hey Anjali" voice assistant bottom sheet.
- * Captures 16 kHz mono 16-bit PCM WAV directly via AudioRecord for 100% Sarvam Saaras v4
- * compatibility, paired with frame-accurate RMS Auto-VAD and optional hands-free loop.
+ * Ephemeral Siri/Bixby-inspired in-app "Hey Anjali" voice assistant bottom sheet.
+ * Stays hidden while idle and pops up only while listening, thinking, speaking, or showing
+ * a transient error, then auto-dismisses smoothly.
+ * Captures 16 kHz mono 16-bit PCM WAV directly via AudioRecord for Sarvam Saaras v4 STT.
  */
 final class AnjaliVoiceOverlay extends FrameLayout {
     enum State { IDLE, CALIBRATING, WAITING_FOR_SPEECH, SPEAKING, THINKING, REPLIED }
@@ -47,7 +49,8 @@ final class AnjaliVoiceOverlay extends FrameLayout {
     private static final long NO_SPEECH_TIMEOUT_MS = 7_000L;
     private static final long SILENCE_SUBMIT_MS = 1_400L;
     private static final long MAX_UTTERANCE_MS = 12_000L;
-    private static final long REARM_ECHO_GUARD_MS = 500L;
+    private static final long TIMEOUT_DISMISS_MS = 1_500L;
+    private static final long ERROR_DISMISS_MS = 2_800L;
 
     interface Listener {
         void onSubmitAudio(File audioFile);
@@ -62,23 +65,22 @@ final class AnjaliVoiceOverlay extends FrameLayout {
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinearLayout sheet;
+    private final TextView stepPill;
     private final TextView statusText;
     private final LinearLayout transcriptBox;
     private final TextView transcriptText;
     private final TextView replyText;
     private final VoiceBarsView voiceBars;
     private final ImageButton micButton;
-    private final Button handsFreeToggle;
     private final File tempAudioFile;
-    private final Runnable rearmRunnable;
 
     private final AtomicBoolean recording = new AtomicBoolean(false);
     private final AtomicBoolean stopAndSubmit = new AtomicBoolean(false);
     private Thread captureThread;
     private State state = State.IDLE;
     private boolean dismissed;
-    private boolean handsFreeLoop = true;
 
+    private final Runnable autoDismissRunnable = this::dismiss;
     private final Runnable idleWaveTick = new Runnable() {
         @Override
         public void run() {
@@ -103,13 +105,6 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         this.context = context;
         this.mode = mode;
         this.listener = listener;
-        this.rearmRunnable = () -> {
-            if (!dismissed && this.mode == Mode.COOKING && handsFreeLoop
-                && (state == State.REPLIED || state == State.IDLE)) {
-                this.listener.onRequestMicPermission();
-            }
-        };
-        // Record directly to WAV (16 kHz mono PCM16) so Sarvam Saaras v4 STT always accepts it.
         this.tempAudioFile = new File(context.getCacheDir(),
             mode == Mode.DISCOVERY ? "anjali_discover.wav" : "anjali_cmd.wav");
 
@@ -140,7 +135,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
             LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
 
         if (mode == Mode.COOKING) {
-            TextView stepPill = new TextView(context);
+            stepPill = new TextView(context);
             stepPill.setText(context.getString(R.string.step_count, stepNumber, totalSteps));
             stepPill.setTextSize(12);
             stepPill.setTextColor(context.getColor(R.color.app_secondary));
@@ -150,6 +145,8 @@ final class AnjaliVoiceOverlay extends FrameLayout {
                 LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
             stepLp.setMarginStart(dp(8));
             header.addView(stepPill, stepLp);
+        } else {
+            stepPill = null;
         }
 
         header.addView(new View(context), new LinearLayout.LayoutParams(0, 0, 1));
@@ -215,9 +212,8 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         micButton.setContentDescription(context.getString(R.string.hey_anjali));
         applyMicStyle(false);
         micButton.setOnClickListener(v -> {
-            handler.removeCallbacks(rearmRunnable);
+            cancelPendingDismiss();
             if (recording.get()) {
-                // Manual tap while listening stops & sends immediately!
                 stopAndSubmit.set(true);
                 recording.set(false);
             } else if (state != State.THINKING) {
@@ -229,32 +225,6 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         micLp.topMargin = dp(2);
         micLp.bottomMargin = dp(12);
         sheet.addView(micButton, micLp);
-
-        if (mode == Mode.COOKING) {
-            handsFreeToggle = new Button(context);
-            handsFreeToggle.setAllCaps(false);
-            handsFreeToggle.setLetterSpacing(0);
-            handsFreeToggle.setTextSize(12);
-            handsFreeToggle.setMinimumHeight(dp(36));
-            handsFreeToggle.setMinHeight(dp(36));
-            handsFreeToggle.setPadding(dp(14), dp(4), dp(14), dp(4));
-            handsFreeToggle.setStateListAnimator(null);
-            styleHandsFreeToggle();
-            handsFreeToggle.setOnClickListener(v -> {
-                handsFreeLoop = !handsFreeLoop;
-                if (!handsFreeLoop) {
-                    handler.removeCallbacks(rearmRunnable);
-                }
-                styleHandsFreeToggle();
-            });
-            LinearLayout.LayoutParams hfLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-            hfLp.gravity = Gravity.CENTER_HORIZONTAL;
-            hfLp.bottomMargin = dp(12);
-            sheet.addView(handsFreeToggle, hfLp);
-        } else {
-            handsFreeToggle = null;
-        }
 
         String[] commands = mode == Mode.DISCOVERY
             ? new String[]{
@@ -289,7 +259,8 @@ final class AnjaliVoiceOverlay extends FrameLayout {
                 pillShape(R.color.app_on_primary, 20, 0, 0)
             ));
             chip.setOnClickListener(v -> {
-                handler.removeCallbacks(rearmRunnable);
+                if (state == State.THINKING || state == State.REPLIED) return;
+                cancelPendingDismiss();
                 releaseRecorder();
                 listener.onQuickCommand(cmd);
             });
@@ -302,7 +273,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         sheet.addView(chipFlow, flowWrapLp);
 
         Button uploadLink = new Button(context);
-        uploadLink.setText(mode == Mode.DISCOVERY ? R.string.attach_voice_note : R.string.anjali_send_audio);
+        uploadLink.setText(R.string.attach_voice_note);
         uploadLink.setAllCaps(false);
         uploadLink.setLetterSpacing(0);
         uploadLink.setTextSize(13);
@@ -314,7 +285,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
             null, pillShape(R.color.app_on_primary, 20, 0, 0)
         ));
         uploadLink.setOnClickListener(v -> {
-            handler.removeCallbacks(rearmRunnable);
+            cancelPendingDismiss();
             releaseRecorder();
             listener.onPickAudioFile();
         });
@@ -329,38 +300,73 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         addView(sheet, sheetLp);
     }
 
-    private void styleHandsFreeToggle() {
-        if (handsFreeToggle == null) return;
-        String label = context.getString(R.string.anjali_handsfree_loop) + (handsFreeLoop ? " · ON" : " · OFF");
-        handsFreeToggle.setText(label);
-        handsFreeToggle.setTypeface(Typeface.DEFAULT, handsFreeLoop ? Typeface.BOLD : Typeface.NORMAL);
-        handsFreeToggle.setTextColor(context.getColor(handsFreeLoop ? R.color.app_primary : R.color.app_secondary));
-        handsFreeToggle.setBackground(new RippleDrawable(
-            ColorStateList.valueOf(context.getColor(R.color.app_ripple)),
-            pillShape(handsFreeLoop ? R.color.app_primary_container : R.color.app_surface,
-                18, handsFreeLoop ? R.color.app_primary : R.color.app_divider, 1),
-            pillShape(R.color.app_on_primary, 18, 0, 0)
-        ));
+    void updateStepContext(int stepNumber, int totalSteps) {
+        if (stepPill != null) {
+            stepPill.setText(context.getString(R.string.step_count, stepNumber, totalSteps));
+        }
     }
 
-    boolean isHandsFreeLoopOn() {
-        return mode == Mode.COOKING && handsFreeLoop;
+    void showListening() {
+        cancelPendingDismiss();
+        startRecording();
     }
 
-    void rearmListeningAfterSpeech() {
-        if (dismissed || !isHandsFreeLoopOn()) return;
-        handler.removeCallbacks(rearmRunnable);
-        handler.postDelayed(rearmRunnable, REARM_ECHO_GUARD_MS);
+    void showCommandProcessing(String commandText) {
+        cancelPendingDismiss();
+        releaseRecorder();
+        setThinking(commandText);
+    }
+
+    void showSpeakingOrReply(String transcript, String reply) {
+        cancelPendingDismiss();
+        releaseRecorder();
+        transcriptBox.setVisibility(View.VISIBLE);
+        if (transcript != null && !transcript.isEmpty()) {
+            transcriptText.setVisibility(View.VISIBLE);
+            transcriptText.setText(context.getString(R.string.anjali_you_said, transcript));
+        } else {
+            transcriptText.setVisibility(View.GONE);
+        }
+        replyText.setText(reply);
+        replyText.setTextColor(context.getColor(R.color.app_ink));
+        setState(State.REPLIED, context.getString(R.string.anjali_speaking_status));
+    }
+
+    void showTransientError(String detail) {
+        cancelPendingDismiss();
+        releaseRecorder();
+        showError(detail);
+        dismissAfterDelay(ERROR_DISMISS_MS);
+    }
+
+    void dismissAfterDelay(long delayMs) {
+        cancelPendingDismiss();
+        if (!dismissed) {
+            handler.postDelayed(autoDismissRunnable, delayMs);
+        }
+    }
+
+    void cancelPendingDismiss() {
+        handler.removeCallbacks(autoDismissRunnable);
+    }
+
+    static boolean isWakeStopPhrase(String text) {
+        if (text == null) return false;
+        String t = text.toLowerCase(Locale.ROOT).trim();
+        return t.contains("stop listening")
+            || t.contains("turn off wake word")
+            || t.contains("mute wake word");
     }
 
     void startRecording() {
+        cancelPendingDismiss();
         releaseRecorder();
         deleteTempFile();
 
         int minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuf <= 0) {
-            showError(context.getString(R.string.anjali_recorder_error));
+            showTransientError(context.getString(R.string.anjali_recorder_error));
             return;
         }
         int bufSize = Math.max(minBuf * 2, 4096);
@@ -375,12 +381,12 @@ final class AnjaliVoiceOverlay extends FrameLayout {
             );
             if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
                 ar.release();
-                showError(context.getString(R.string.anjali_recorder_error));
+                showTransientError(context.getString(R.string.anjali_recorder_error));
                 return;
             }
             ar.startRecording();
         } catch (RuntimeException e) {
-            showError(context.getString(R.string.anjali_recorder_error));
+            showTransientError(context.getString(R.string.anjali_recorder_error));
             return;
         }
 
@@ -410,19 +416,15 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         try {
             while (recording.get() && !dismissed) {
                 int read = ar.read(chunk, 0, chunk.length);
-                if (read <= 0) {
-                    continue;
-                }
+                if (read <= 0) continue;
                 long now = System.currentTimeMillis();
 
-                // Append little-endian PCM16 samples
                 for (int i = 0; i < read; i++) {
                     short s = chunk[i];
                     pcm.write(s & 0xFF);
                     pcm.write((s >> 8) & 0xFF);
                 }
 
-                // Compute RMS amplitude
                 double sumSq = 0.0;
                 for (int i = 0; i < read; i++) {
                     double v = chunk[i];
@@ -473,7 +475,6 @@ final class AnjaliVoiceOverlay extends FrameLayout {
                         break;
                     }
                 } else {
-                    // SPEAKING
                     final float level = Math.max(0.24f, Math.min(1f, rms / Math.max(1f, speechThreshold * 2.6f)));
                     handler.post(() -> {
                         if (!dismissed) voiceBars.pushAmplitude(level, true);
@@ -495,25 +496,29 @@ final class AnjaliVoiceOverlay extends FrameLayout {
             ar.release();
         }
 
-        if (dismissed) {
-            return;
-        }
+        if (dismissed) return;
         if (timedOut || (!stopAndSubmit.get() && pcm.size() < SAMPLE_RATE)) {
             handler.post(() -> {
                 if (!dismissed) {
                     deleteTempFile();
                     setState(State.IDLE, context.getString(R.string.anjali_vad_timeout));
+                    if (mode == Mode.COOKING) {
+                        dismissAfterDelay(TIMEOUT_DISMISS_MS);
+                    }
                 }
             });
             return;
         }
 
         byte[] pcmBytes = pcm.toByteArray();
-        if (pcmBytes.length < 3200) { // < 0.1s
+        if (pcmBytes.length < 3200) {
             handler.post(() -> {
                 if (!dismissed) {
                     deleteTempFile();
                     setState(State.IDLE, context.getString(R.string.anjali_vad_timeout));
+                    if (mode == Mode.COOKING) {
+                        dismissAfterDelay(TIMEOUT_DISMISS_MS);
+                    }
                 }
             });
             return;
@@ -523,7 +528,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
             writeWavFile(tempAudioFile, pcmBytes, SAMPLE_RATE, CHANNELS, BITS_PER_SAMPLE);
         } catch (IOException e) {
             handler.post(() -> {
-                if (!dismissed) showError(context.getString(R.string.anjali_recorder_error));
+                if (!dismissed) showTransientError(context.getString(R.string.anjali_recorder_error));
             });
             return;
         }
@@ -550,7 +555,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         header[8] = 'W'; header[9] = 'A'; header[10] = 'V'; header[11] = 'E';
         header[12] = 'f'; header[13] = 'm'; header[14] = 't'; header[15] = ' ';
         header[16] = 16; header[17] = 0; header[18] = 0; header[19] = 0;
-        header[20] = 1; header[21] = 0; // PCM
+        header[20] = 1; header[21] = 0;
         header[22] = (byte) channels; header[23] = 0;
         header[24] = (byte) (sampleRate & 0xff);
         header[25] = (byte) ((sampleRate >> 8) & 0xff);
@@ -640,7 +645,6 @@ final class AnjaliVoiceOverlay extends FrameLayout {
 
     void releaseRecorder() {
         handler.removeCallbacks(idleWaveTick);
-        handler.removeCallbacks(rearmRunnable);
         stopAndSubmit.set(false);
         recording.set(false);
         captureThread = null;
@@ -662,6 +666,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
     void dismiss() {
         if (dismissed) return;
         dismissed = true;
+        cancelPendingDismiss();
         releaseRecorder();
         if (mode != Mode.DISCOVERY) {
             deleteTempFile();

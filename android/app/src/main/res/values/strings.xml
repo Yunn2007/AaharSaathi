@@ -119,7 +119,13 @@
     <string name="anjali_vad_waiting">Listening…</string>
     <string name="anjali_vad_speaking">Listening… (auto-sends when you pause)</string>
     <string name="anjali_vad_timeout">Didn’t catch that — tap mic to try again.</string>
-    <string name="anjali_handsfree_loop">Hands-free loop</string>
+    <string name="anjali_speaking_status">Anjali is speaking…</string>
+    <string name="wake_word_on">●  Listening for “Hey Anjali”</string>
+    <string name="wake_word_off">Wake word · Off</string>
+    <string name="wake_word_enable_mic">Enable mic for wake word</string>
+    <string name="wake_word_turned_off">Wake word turned off</string>
+    <string name="wake_word_paused">Wake word paused — tap to retry</string>
+    <string name="wake_word_unavailable">Wake word unavailable on this device</string>
     <string name="anjali_finding">Finding recipes…</string>
     <string name="anjali_discover_chip_1">Paneer &amp; tomatoes</string>
     <string name="anjali_discover_chip_2">Quick 15-min breakfast</string>

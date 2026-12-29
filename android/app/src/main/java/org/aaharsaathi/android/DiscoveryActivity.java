@@ -101,14 +101,21 @@ public final class DiscoveryActivity extends AppActivity {
     private LinearLayout stepContent;
     private TextView feedback;
     private static final String AUTO_READ_PREF = "auto_read_steps";
+    private static final String WAKE_WORD_PREF = "wake_word_enabled";
     private TextToSpeech speech;
     private boolean speechReady;
     private boolean autoReadEnabled;
+    private boolean wakeWordEnabled;
+    private boolean wakeWordUnavailable;
+    private boolean wakeWordPausedError;
     private boolean isSpeaking;
     private Button readAloudButton;
+    private Button wakeWordButton;
     private String pendingSpeech;
     private AnjaliVoiceOverlay anjaliOverlay;
+    private WakeWordListener wakeWordListener;
     private File lastTtsReplyFile;
+    private final Runnable wakeResumeRunnable = this::maybeStartWakeWord;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -117,6 +124,11 @@ public final class DiscoveryActivity extends AppActivity {
         autoReadEnabled = state != null
             ? state.getBoolean(AUTO_READ_PREF, store.getBoolean(AUTO_READ_PREF, false))
             : store.getBoolean(AUTO_READ_PREF, false);
+        boolean recogAvailable = WakeWordListener.isAvailable(this);
+        wakeWordUnavailable = !recogAvailable;
+        wakeWordEnabled = store.contains(WAKE_WORD_PREF)
+            ? store.getBoolean(WAKE_WORD_PREF, recogAvailable) && recogAvailable
+            : recogAvailable;
         ingredientMode = getIntent().getBooleanExtra(EXTRA_INGREDIENT_MODE, false);
         directRecipe = getIntent().hasExtra(EXTRA_RECIPE_ID);
         if (state != null) {
@@ -237,12 +249,17 @@ public final class DiscoveryActivity extends AppActivity {
     protected void onResume() {
         super.onResume();
         updateTimer();
+        if (currentPage == Page.COOKING && anjaliOverlay == null && !isSpeaking) {
+            scheduleWakeWordResume();
+        }
     }
 
     @Override
     protected void onPause() {
         captureDraft();
         stopSpeech();
+        handler.removeCallbacks(wakeResumeRunnable);
+        destroyWakeWord();
         if (anjaliOverlay != null) {
             anjaliOverlay.releaseRecorder();
         }
@@ -253,6 +270,7 @@ public final class DiscoveryActivity extends AppActivity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        destroyWakeWord();
         if (anjaliOverlay != null) {
             anjaliOverlay.releaseRecorder();
             anjaliOverlay.deleteTempFile();
@@ -303,12 +321,23 @@ public final class DiscoveryActivity extends AppActivity {
 
     private void render(Page page, int stepDirection) {
         Page previous = currentPage;
+        boolean keepOverlay = page == Page.COOKING && anjaliOverlay != null;
+        AnjaliVoiceOverlay persistedOverlay = keepOverlay ? anjaliOverlay : null;
+        if (persistedOverlay != null && persistedOverlay.getParent() instanceof ViewGroup oldParent) {
+            oldParent.removeView(persistedOverlay);
+        }
         captureDraft();
         handler.removeCallbacks(timerTick);
         stopSpeech();
+        if (page != Page.COOKING) {
+            handler.removeCallbacks(wakeResumeRunnable);
+            destroyWakeWord();
+            dismissAnjaliOverlay();
+        }
         input = null;
         timerText = null;
         readAloudButton = null;
+        wakeWordButton = null;
         stepContent = null;
         feedback = null;
         currentPage = page;
@@ -318,6 +347,16 @@ public final class DiscoveryActivity extends AppActivity {
             case RECIPE -> showRecipe();
             case COOKING -> showCooking();
             case FINISHED -> showFinished();
+        }
+        if (persistedOverlay != null) {
+            ViewGroup host = findViewById(android.R.id.content);
+            if (host != null) {
+                host.addView(persistedOverlay, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                persistedOverlay.bringToFront();
+            }
+            PreviewCatalog.Recipe r = recipe();
+            persistedOverlay.updateStepContext(stepIndex + 1, r.steps().length);
         }
         if (previous != page) {
             revealPage();
@@ -1094,7 +1133,43 @@ public final class DiscoveryActivity extends AppActivity {
         LinearLayout.LayoutParams anjaliSpace = new LinearLayout.LayoutParams(-1, -2);
         anjaliSpace.topMargin = dp(10);
         content.addView(heyAnjali, anjaliSpace);
-        heyAnjali.setOnClickListener(view -> openAnjaliOverlay());
+        heyAnjali.setOnClickListener(view -> openAnjaliOverlay(null));
+
+        wakeWordButton = pillButton(getString(R.string.wake_word_off), false);
+        wakeWordButton.setMinimumHeight(dp(48));
+        styleWakeWordButton();
+        LinearLayout.LayoutParams wakeSpace = new LinearLayout.LayoutParams(-1, -2);
+        wakeSpace.topMargin = dp(8);
+        content.addView(wakeWordButton, wakeSpace);
+        wakeWordButton.setOnClickListener(view -> {
+            if (wakeWordUnavailable) {
+                showFeedback(R.string.wake_word_unavailable);
+                return;
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO_PERM);
+                return;
+            }
+            if (wakeWordPausedError) {
+                wakeWordPausedError = false;
+                wakeWordEnabled = true;
+                styleWakeWordButton();
+                maybeStartWakeWord();
+                return;
+            }
+            wakeWordEnabled = !wakeWordEnabled;
+            store.edit().putBoolean(WAKE_WORD_PREF, wakeWordEnabled).apply();
+            styleWakeWordButton();
+            if (wakeWordEnabled) {
+                maybeStartWakeWord();
+            } else {
+                handler.removeCallbacks(wakeResumeRunnable);
+                pauseWakeWord();
+            }
+        });
+        if (anjaliOverlay == null && !autoReadEnabled) {
+            scheduleWakeWordResume();
+        }
         if (cookingNotice != 0) {
             TextView notice = text(getString(cookingNotice), LABEL);
             notice.setPadding(0, dp(8), 0, dp(4));
@@ -1261,8 +1336,120 @@ public final class DiscoveryActivity extends AppActivity {
         }
     }
 
+    private void styleWakeWordButton() {
+        if (wakeWordButton == null) return;
+        int labelRes;
+        int fillRes;
+        int strokeRes;
+        int inkRes;
+        boolean bold = false;
+        if (wakeWordUnavailable) {
+            labelRes = R.string.wake_word_unavailable;
+            fillRes = R.color.app_panel;
+            strokeRes = R.color.app_outline;
+            inkRes = R.color.app_secondary;
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            labelRes = R.string.wake_word_enable_mic;
+            fillRes = R.color.app_panel;
+            strokeRes = R.color.app_outline;
+            inkRes = R.color.app_secondary;
+        } else if (wakeWordPausedError) {
+            labelRes = R.string.wake_word_paused;
+            fillRes = R.color.app_warning;
+            strokeRes = R.color.app_accent;
+            inkRes = R.color.app_on_warning;
+            bold = true;
+        } else if (wakeWordEnabled) {
+            labelRes = R.string.wake_word_on;
+            fillRes = R.color.app_primary_container;
+            strokeRes = R.color.app_primary;
+            inkRes = R.color.app_primary;
+            bold = true;
+        } else {
+            labelRes = R.string.wake_word_off;
+            fillRes = R.color.app_panel;
+            strokeRes = R.color.app_outline;
+            inkRes = R.color.app_secondary;
+        }
+        wakeWordButton.setText(labelRes);
+        wakeWordButton.setTextSize(13);
+        wakeWordButton.setTextColor(getColor(inkRes));
+        wakeWordButton.setTypeface(android.graphics.Typeface.DEFAULT,
+            bold ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColor(fillRes));
+        bg.setCornerRadius(dp(24));
+        bg.setStroke(dp(bold ? 2 : 1), getColor(strokeRes));
+        wakeWordButton.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(getColor(R.color.app_ripple)),
+            bg, shape(R.color.app_on_primary, 24, 0)
+        ));
+    }
+
+    private void scheduleWakeWordResume() {
+        handler.removeCallbacks(wakeResumeRunnable);
+        if (currentPage == Page.COOKING && wakeWordEnabled && !wakeWordUnavailable
+            && anjaliOverlay == null && !isSpeaking) {
+            handler.postDelayed(wakeResumeRunnable, 500L);
+        }
+    }
+
+    private void maybeStartWakeWord() {
+        if (isDestroyed() || currentPage != Page.COOKING || !wakeWordEnabled
+            || wakeWordUnavailable || anjaliOverlay != null || isSpeaking) {
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        if (wakeWordListener == null) {
+            wakeWordListener = new WakeWordListener(this, new WakeWordListener.Listener() {
+                @Override
+                public void onWakeDetected(String trailingCommand) {
+                    if (!isDestroyed() && currentPage == Page.COOKING) {
+                        openAnjaliOverlay(trailingCommand);
+                    }
+                }
+
+                @Override
+                public void onPausedError(String message) {
+                    runOnUiThread(() -> {
+                        wakeWordPausedError = true;
+                        styleWakeWordButton();
+                    });
+                }
+
+                @Override
+                public void onUnavailable(String reason) {
+                    runOnUiThread(() -> {
+                        wakeWordUnavailable = true;
+                        wakeWordEnabled = false;
+                        styleWakeWordButton();
+                    });
+                }
+            });
+        }
+        wakeWordListener.start();
+    }
+
+    private void pauseWakeWord() {
+        handler.removeCallbacks(wakeResumeRunnable);
+        if (wakeWordListener != null) {
+            wakeWordListener.pause();
+        }
+    }
+
+    private void destroyWakeWord() {
+        handler.removeCallbacks(wakeResumeRunnable);
+        if (wakeWordListener != null) {
+            wakeWordListener.destroy();
+            wakeWordListener = null;
+        }
+    }
+
     private void playDownloaded(String clip) {
         stopSpeech();
+        pauseWakeWord();
         MediaPlayer playback = new MediaPlayer();
         player = playback;
         try (var audio = new FileInputStream(clip)) {
@@ -1279,8 +1466,10 @@ public final class DiscoveryActivity extends AppActivity {
                     stopPlayback();
                     isSpeaking = false;
                     styleReadAloudButton();
-                    if (anjaliOverlay != null && anjaliOverlay.isHandsFreeLoopOn()) {
-                        anjaliOverlay.rearmListeningAfterSpeech();
+                    if (anjaliOverlay != null) {
+                        anjaliOverlay.dismissAfterDelay(1_000L);
+                    } else {
+                        scheduleWakeWordResume();
                     }
                 }
             });
@@ -1318,9 +1507,10 @@ public final class DiscoveryActivity extends AppActivity {
                     handler.post(() -> {
                         isSpeaking = false;
                         styleReadAloudButton();
-                        if ("anjali-reply".equals(utteranceId) && anjaliOverlay != null
-                            && anjaliOverlay.isHandsFreeLoopOn()) {
-                            anjaliOverlay.rearmListeningAfterSpeech();
+                        if (anjaliOverlay != null) {
+                            anjaliOverlay.dismissAfterDelay(1_000L);
+                        } else {
+                            scheduleWakeWordResume();
                         }
                     });
                 }
@@ -1381,10 +1571,11 @@ public final class DiscoveryActivity extends AppActivity {
         }
     }
 
-    private void openAnjaliOverlay() {
+    private void openAnjaliOverlay(String trailingCommand) {
         if (anjaliOverlay != null) {
             return;
         }
+        pauseWakeWord();
         stopSpeech();
         PreviewCatalog.Recipe current = recipe();
         ViewGroup host = findViewById(android.R.id.content);
@@ -1423,14 +1614,26 @@ public final class DiscoveryActivity extends AppActivity {
                 @Override
                 public void onDismiss() {
                     anjaliOverlay = null;
+                    scheduleWakeWordResume();
                 }
             });
         host.addView(anjaliOverlay, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         anjaliOverlay.setAlpha(0f);
         anjaliOverlay.animate().alpha(1f).setDuration(160).start();
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            anjaliOverlay.startRecording();
+        if (trailingCommand != null && !trailingCommand.isEmpty()) {
+            if (AnjaliVoiceOverlay.isWakeStopPhrase(trailingCommand)) {
+                wakeWordEnabled = false;
+                store.edit().putBoolean(WAKE_WORD_PREF, false).apply();
+                styleWakeWordButton();
+                anjaliOverlay.showReply(trailingCommand, getString(R.string.wake_word_turned_off));
+                anjaliOverlay.dismissAfterDelay(1_200L);
+                return;
+            }
+            anjaliOverlay.showCommandProcessing(trailingCommand);
+            handleQuickCommand(trailingCommand);
+        } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            anjaliOverlay.showListening();
         } else {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO_PERM);
         }
@@ -1439,11 +1642,17 @@ public final class DiscoveryActivity extends AppActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_RECORD_AUDIO_PERM && anjaliOverlay != null) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                anjaliOverlay.startRecording();
-            } else {
-                anjaliOverlay.showError(getString(R.string.anjali_mic_denied));
+        if (requestCode == REQ_RECORD_AUDIO_PERM) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            styleWakeWordButton();
+            if (anjaliOverlay != null) {
+                if (granted) {
+                    anjaliOverlay.startRecording();
+                } else {
+                    anjaliOverlay.showError(getString(R.string.anjali_mic_denied));
+                }
+            } else if (granted && currentPage == Page.COOKING && wakeWordEnabled) {
+                maybeStartWakeWord();
             }
         }
     }
@@ -1481,7 +1690,7 @@ public final class DiscoveryActivity extends AppActivity {
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (anjaliOverlay != null && !isDestroyed()) {
-                        anjaliOverlay.showError(apiErrorMessage(error));
+                        anjaliOverlay.showTransientError(apiErrorMessage(error));
                     }
                 });
             }
@@ -1508,7 +1717,7 @@ public final class DiscoveryActivity extends AppActivity {
             } catch (Exception error) {
                 runOnUiThread(() -> {
                     if (anjaliOverlay != null && !isDestroyed()) {
-                        anjaliOverlay.showError(apiErrorMessage(error));
+                        anjaliOverlay.showTransientError(apiErrorMessage(error));
                     }
                 });
             }
@@ -1516,6 +1725,12 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private void handleQuickCommand(String commandText) {
+        String lower = commandText == null ? "" : commandText.toLowerCase(Locale.ROOT).trim();
+        // Execute deterministic built-in quick chips instantly (zero 422 latency or double-step race).
+        if (lower.equals("next step") || lower.equals("repeat step") || lower.equals("set 2 min timer")) {
+            applyLocalQuickCommand(commandText);
+            return;
+        }
         if (anjaliOverlay != null) {
             anjaliOverlay.setThinking(commandText);
         }
@@ -1537,7 +1752,7 @@ public final class DiscoveryActivity extends AppActivity {
                     if (http.status == 422 || http.status == 400) {
                         applyLocalQuickCommand(commandText);
                     } else if (anjaliOverlay != null && !isDestroyed()) {
-                        anjaliOverlay.showError(apiErrorMessage(http));
+                        anjaliOverlay.showTransientError(apiErrorMessage(http));
                     }
                 });
             } catch (Exception error) {
@@ -1572,24 +1787,38 @@ public final class DiscoveryActivity extends AppActivity {
 
     private void executeVoiceAction(String intent, int timerSeconds, String transcript,
                                     String answerText, String audioBase64) {
+        if (AnjaliVoiceOverlay.isWakeStopPhrase(transcript)) {
+            wakeWordEnabled = false;
+            store.edit().putBoolean(WAKE_WORD_PREF, false).apply();
+            styleWakeWordButton();
+            if (anjaliOverlay != null) {
+                anjaliOverlay.showReply(transcript, getString(R.string.wake_word_turned_off));
+                anjaliOverlay.dismissAfterDelay(1_200L);
+            }
+            return;
+        }
         PreviewCatalog.Recipe current = recipe();
         String reply = answerText == null ? "" : answerText;
         switch (intent) {
             case "next_step" -> {
                 if (stepIndex < current.steps().length - 1) {
                     stepIndex++;
-                    dismissAnjaliOverlay();
                     render(Page.COOKING, 1);
                 }
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_next);
+                if (!autoReadEnabled) {
+                    speakAnjaliReply(reply);
+                }
             }
             case "prev_step", "previous_step" -> {
                 if (stepIndex > 0) {
                     stepIndex--;
-                    dismissAnjaliOverlay();
                     render(Page.COOKING, -1);
                 }
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_prev);
+                if (!autoReadEnabled) {
+                    speakAnjaliReply(reply);
+                }
             }
             case "repeat_step" -> {
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_repeat);
@@ -1603,6 +1832,7 @@ public final class DiscoveryActivity extends AppActivity {
                 }
                 String formatted = getString(R.string.timer_time, secs / 60, secs % 60);
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_timer, formatted);
+                speakAnjaliReply(reply);
             }
             case "cancel_timer" -> {
                 if (deadlines != null && stepIndex < deadlines.length) {
@@ -1610,6 +1840,7 @@ public final class DiscoveryActivity extends AppActivity {
                     updateTimer();
                 }
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_timer_cancel);
+                speakAnjaliReply(reply);
             }
             case "pause" -> {
                 long now = SystemClock.elapsedRealtime();
@@ -1618,6 +1849,7 @@ public final class DiscoveryActivity extends AppActivity {
                     updateTimer();
                 }
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_pause);
+                speakAnjaliReply(reply);
             }
             case "resume" -> {
                 if (deadlines != null && stepIndex < deadlines.length && deadlines[stepIndex] < 0) {
@@ -1625,19 +1857,24 @@ public final class DiscoveryActivity extends AppActivity {
                     updateTimer();
                 }
                 if (reply.isEmpty()) reply = getString(R.string.anjali_reply_resume);
+                speakAnjaliReply(reply);
             }
             default -> {
                 if (audioBase64 != null && !audioBase64.isEmpty()) {
                     playBase64Audio(audioBase64);
                 } else if (!reply.isEmpty()) {
                     speakAnjaliReply(reply);
-                } else if (anjaliOverlay != null && anjaliOverlay.isHandsFreeLoopOn()) {
-                    anjaliOverlay.rearmListeningAfterSpeech();
                 }
             }
         }
         if (anjaliOverlay != null) {
-            anjaliOverlay.showReply(transcript, reply);
+            if (isSpeaking) {
+                anjaliOverlay.showSpeakingOrReply(transcript, reply);
+            } else {
+                anjaliOverlay.showReply(transcript, reply);
+                // No active audio playback -> auto-dismiss smoothly after 1000ms.
+                anjaliOverlay.dismissAfterDelay(1_000L);
+            }
         }
     }
 
