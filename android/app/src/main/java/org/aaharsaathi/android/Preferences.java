@@ -21,6 +21,8 @@ final class Preferences {
     private static final String SPICE = "spice_level";
     private static final String SWEETNESS = "sweetness_level";
     private static final String LANGUAGE = "preferred_lang";
+    private static final String PROTEIN_TARGET = "protein_target_grams";
+    static final int DEFAULT_PROTEIN_TARGET = 35;
 
     static final String ONBOARDED = "onboarding_complete";
     static final String STORE = "cooking_preferences";
@@ -34,15 +36,22 @@ final class Preferences {
     final int spice;
     final int sweetness;
     final String language;
+    final int proteinTargetGrams;
 
     Preferences(Set<String> diets, Set<String> allergens, String goal, int spice,
                 int sweetness, String language) {
+        this(diets, allergens, goal, spice, sweetness, language, DEFAULT_PROTEIN_TARGET);
+    }
+
+    Preferences(Set<String> diets, Set<String> allergens, String goal, int spice,
+                int sweetness, String language, int proteinTargetGrams) {
         this.diets = diets;
         this.allergens = allergens;
         this.goal = goal;
         this.spice = spice;
         this.sweetness = sweetness;
         this.language = language;
+        this.proteinTargetGrams = proteinTargetGrams;
     }
 
     static Preferences load(SharedPreferences store) {
@@ -52,7 +61,8 @@ final class Preferences {
             store.getString(GOAL, "none"),
             store.getInt(SPICE, 3),
             store.getInt(SWEETNESS, 3),
-            store.getString(LANGUAGE, "hi")
+            store.getString(LANGUAGE, "hi"),
+            store.getInt(PROTEIN_TARGET, DEFAULT_PROTEIN_TARGET)
         );
     }
 
@@ -64,6 +74,7 @@ final class Preferences {
             .putInt(SPICE, spice)
             .putInt(SWEETNESS, sweetness)
             .putString(LANGUAGE, language)
+            .putInt(PROTEIN_TARGET, proteinTargetGrams)
             .putString(REVISION, UUID.randomUUID().toString())
             .putBoolean(ONBOARDED, true)
             .apply();
@@ -100,6 +111,7 @@ final class Preferences {
         bundle.putInt(SPICE, spice);
         bundle.putInt(SWEETNESS, sweetness);
         bundle.putString(LANGUAGE, language);
+        bundle.putInt(PROTEIN_TARGET, proteinTargetGrams);
         return bundle;
     }
 
@@ -110,7 +122,8 @@ final class Preferences {
             bundle.getString(GOAL),
             bundle.getInt(SPICE),
             bundle.getInt(SWEETNESS),
-            bundle.getString(LANGUAGE)
+            bundle.getString(LANGUAGE),
+            bundle.getInt(PROTEIN_TARGET, DEFAULT_PROTEIN_TARGET)
         );
     }
 }

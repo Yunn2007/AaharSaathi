@@ -26,10 +26,16 @@ final class ApiClient {
 
     static final class HttpError extends IOException {
         final int status;
+        final String detail;
 
         HttpError(int status) {
-            super("HTTP " + status);
+            this(status, "");
+        }
+
+        HttpError(int status, String detail) {
+            super(detail == null || detail.isEmpty() ? "HTTP " + status : "HTTP " + status + ": " + detail);
             this.status = status;
+            this.detail = detail == null ? "" : detail;
         }
     }
 
@@ -66,11 +72,15 @@ final class ApiClient {
 
     JSONObject personalize(long recipeId, String userId, Preferences preferences)
             throws IOException, JSONException {
-        return postJson(API + "/recipes/" + recipeId + "/personalize", new JSONObject()
+        JSONObject payload = new JSONObject()
             .put("user_id", userId)
             .put("health_goal", preferences.goal)
             .put("spice_level", preferences.spice)
-            .put("sweetness_level", preferences.sweetness));
+            .put("sweetness_level", preferences.sweetness);
+        if ("high_protein".equals(preferences.goal) && preferences.proteinTargetGrams > 0) {
+            payload.put("protein_target_grams", preferences.proteinTargetGrams);
+        }
+        return postJson(API + "/recipes/" + recipeId + "/personalize", payload);
     }
 
     JSONObject prefetch(long recipeId, String userId, String language) throws IOException, JSONException {
@@ -118,6 +128,34 @@ final class ApiClient {
             "multipart/form-data; boundary=" + boundary, body.toByteArray(), 45_000);
     }
 
+    JSONObject voiceCommand(long recipeId, int currentStep, String userId, String language, Upload audio, String text)
+            throws IOException, JSONException {
+        String boundary = "AaharSaathi-" + UUID.randomUUID();
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("recipe_id", String.valueOf(recipeId));
+        fields.put("current_step", String.valueOf(currentStep));
+        fields.put("user_id", userId);
+        fields.put("lang", language);
+        if (text != null && !text.isEmpty()) {
+            fields.put("text", text);
+        }
+        for (Map.Entry<String, String> field : fields.entrySet()) {
+            write(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\""
+                + field.getKey() + "\"\r\n\r\n" + field.getValue() + "\r\n");
+        }
+        if (audio != null) {
+            write(body, "--" + boundary + "\r\nContent-Disposition: form-data; name=\""
+                + audio.field() + "\"; filename=\"" + audio.name() + "\"\r\nContent-Type: "
+                + audio.contentType() + "\r\n\r\n");
+            body.write(audio.bytes(), 0, audio.bytes().length);
+            write(body, "\r\n");
+        }
+        write(body, "--" + boundary + "--\r\n");
+        return request("POST", API + "/cook/voice-command",
+            "multipart/form-data; boundary=" + boundary, body.toByteArray(), 30_000);
+    }
+
     private JSONObject get(String path) throws IOException, JSONException {
         return request("GET", path, null, null, 12_000);
     }
@@ -141,7 +179,7 @@ final class ApiClient {
             }
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
-                throw new HttpError(status);
+                throw new HttpError(status, readErrorDetail(connection));
             }
             try (var reader = new BufferedReader(new InputStreamReader(
                 connection.getInputStream(), StandardCharsets.UTF_8
@@ -159,6 +197,28 @@ final class ApiClient {
             }
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static String readErrorDetail(HttpURLConnection connection) {
+        var stream = connection.getErrorStream();
+        if (stream == null) {
+            return "";
+        }
+        try (var reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            StringBuilder raw = new StringBuilder();
+            char[] chunk = new char[1024];
+            int count;
+            while ((count = reader.read(chunk)) != -1) {
+                raw.append(chunk, 0, count);
+                if (raw.length() > 16_384) {
+                    break;
+                }
+            }
+            JSONObject obj = new JSONObject(raw.toString());
+            return obj.optString("detail", "");
+        } catch (IOException | JSONException ignored) {
+            return "";
         }
     }
 
