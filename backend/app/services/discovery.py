@@ -47,9 +47,58 @@ _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 _DISH_VISION_PROMPT = (
     "Identify the finished dish in this image (especially Indian or South Asian dishes). "
+    "First decide if the image actually shows real, edible food or a cooked dish. "
     "Return ONLY valid JSON with keys: "
-    '{"dish_name": string, "description": string, "confidence": number between 0 and 1}.'
+    '{"dish_name": string, "description": string, "confidence": number between 0 and 1, '
+    '"is_food": boolean, "rejection_reason": string}. '
+    "If the image does NOT show edible food, set is_food to false and give a short friendly rejection_reason."
 )
+
+_SAFE_FOOD_PHRASES_RE = re.compile(
+    r"\b(?:citric|ascorbic|tartaric|acetic)\s+acid\b",
+    re.IGNORECASE,
+)
+
+_INEDIBLE_TERMS_RE = re.compile(
+    r"\b(?:"
+    r"cement|concrete|brick|bricks|plastic|bleach|detergent|soap|shampoo|"
+    r"toothpaste|gasoline|petrol|diesel|acid|poison|battery|batteries|"
+    r"iphone|ipad|laptop|computer|phone|smartphone|metal|nail|nails|"
+    r"screw|screws|tire|tires|tyre|tyres|shoe|shoes|dirt|sand|cardboard|"
+    r"wire|wires|rubber|chalk|paint|glue"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_CONSONANT_RUN_RE = re.compile(r"[bcdfghjklmnpqrstvwxyz]{8,}", re.IGNORECASE)
+_REPEATED_CHAR_RE = re.compile(r"([^\W\d_])\1{3,}", re.IGNORECASE)
+
+
+class InvalidDishError(ValueError):
+    """Raised when a user query or image does not represent a real, edible dish."""
+
+
+def _invalid_dish_message(query: str) -> str:
+    return (
+        f"I can only generate real, edible recipes. '{query}' doesn't look like "
+        "a food or dish. Try something like 'Masala Dosa', 'Paneer Bhurji', "
+        "or describe the ingredients you have."
+    )
+
+
+def validate_dish_query_basic(text: str) -> None:
+    """Fast deterministic pre-check rejecting blank, gibberish, or obviously inedible dish queries."""
+    cleaned = (text or "").strip()
+    alpha_count = sum(1 for ch in cleaned if ch.isalpha())
+    if not cleaned or alpha_count < 2:
+        raise InvalidDishError(_invalid_dish_message(cleaned or text))
+
+    if _CONSONANT_RUN_RE.search(cleaned) or _REPEATED_CHAR_RE.search(cleaned):
+        raise InvalidDishError(_invalid_dish_message(cleaned))
+
+    scrubbed = _SAFE_FOOD_PHRASES_RE.sub("", cleaned)
+    if _INEDIBLE_TERMS_RE.search(scrubbed):
+        raise InvalidDishError(_invalid_dish_message(cleaned))
 
 _FRIDGE_VISION_PROMPT = (
     "List every visible raw cooking ingredient in this image as simple canonical lowercase "
@@ -134,9 +183,17 @@ def _build_fallback_prompt(dish_name: str, search_results: list[dict[str, str]])
         else ""
     )
     return (
-        f"Create an authentic, practical home-style recipe in English for: {dish_name}.{context_block}\n"
-        "Return ONLY valid JSON with this exact schema:\n"
+        f"You are verifying and recreating a recipe for: {dish_name}.{context_block}\n"
+        "FIRST, check whether the requested item is a real, edible, safely cookable dish "
+        "(Indian or global). If it is fictional, impossible, nonsensical, toxic, or non-food "
+        "(e.g. 'cloud soup', 'unicorn biryani', 'moon rock curry', 'invisible dal', 'chair masala'), "
+        "return ONLY this JSON:\n"
+        '{"is_valid_dish": false, "rejection_reason": "<1 short friendly sentence explaining why>", '
+        '"suggestion": "<1-2 real similar dishes or next step>"}\n\n'
+        "If it IS a real, edible dish, create an authentic, practical home-style recipe in English "
+        "and return ONLY valid JSON with this exact schema:\n"
         "{\n"
+        '  "is_valid_dish": true,\n'
         '  "title": string,\n'
         '  "cuisine": string,\n'
         '  "prep_time_min": integer,\n'
@@ -169,6 +226,10 @@ async def identify_finished_dish(
     reverse_image_used = False
     serpapi_engine = "google"
 
+    if not image_bytes and not (image_url and image_url.strip()) and not audio_bytes:
+        dish_name = (query or "").strip()
+        validate_dish_query_basic(dish_name)
+
     async with SarvamClient() as sarvam, SerpAPIClient() as serpapi:
         # Step 1: Identify dish name from image / audio / text query
         if image_bytes:
@@ -194,6 +255,15 @@ async def identify_finished_dish(
 
             vision_model = str(vision_res.get("model", "qwen38-27b"))
             parsed_vision = parse_json_object(str(vision_res.get("content", "")))
+            if parsed_vision.get("is_food") is False:
+                reason = str(parsed_vision.get("rejection_reason") or "").strip()
+                msg = (
+                    "That photo doesn't appear to show an edible dish. "
+                    "Try taking a closer photo of your food or switch to Fridge mode for raw ingredients."
+                )
+                if reason:
+                    msg = f"{msg} ({reason})"
+                raise InvalidDishError(msg)
             raw_dish = str(parsed_vision.get("dish_name", "")).strip()
             try:
                 confidence = float(parsed_vision.get("confidence", 0.75))
@@ -221,6 +291,8 @@ async def identify_finished_dish(
                 mode="translate",
             )
             dish_name = str(stt_res.get("transcript", "")).strip()
+            if dish_name:
+                validate_dish_query_basic(dish_name)
             confidence = 0.85 if dish_name else 0.0
         else:
             dish_name = (query or "").strip()
@@ -273,6 +345,14 @@ async def identify_finished_dish(
             response_format={"type": "json_object"},
         )
         generated = parse_json_object(str(llm_res.get("content", "")))
+
+        if generated.get("is_valid_dish") is False:
+            reason = str(generated.get("rejection_reason") or "").strip()
+            suggestion = str(generated.get("suggestion") or "").strip()
+            parts = [part for part in (reason, suggestion) if part]
+            if not parts:
+                parts = [_invalid_dish_message(dish_name)]
+            raise InvalidDishError(" ".join(parts))
 
         title = str(generated.get("title") or dish_name).strip()
         ingredients = generated.get("ingredients")
@@ -622,9 +702,11 @@ async def discover_from_fridge(
 __all__ = [
     "ALLOWED_AUDIO_TYPES",
     "ALLOWED_IMAGE_TYPES",
+    "InvalidDishError",
     "MAX_UPLOAD_BYTES",
     "UNVERIFIED_CAUTION_MESSAGE",
     "discover_from_fridge",
     "identify_finished_dish",
     "parse_json_object",
+    "validate_dish_query_basic",
 ]
