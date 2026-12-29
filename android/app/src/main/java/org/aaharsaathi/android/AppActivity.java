@@ -898,7 +898,7 @@ abstract class AppActivity extends Activity {
 
     String apiErrorMessage(Exception error) {
         if (error instanceof ApiClient.HttpError http
-                && (http.status == 400 || http.status == 403)
+                && (http.status == 400 || http.status == 403 || http.status == 502)
                 && !http.detail.isEmpty()) {
             return http.detail;
         }

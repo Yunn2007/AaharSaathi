@@ -114,6 +114,17 @@
     <string name="scan_fridge_note">Use your ingredients</string>
     <string name="hey_anjali">Hey Anjali</string>
     <string name="anjali_badge">Anjali</string>
+    <string name="anjali_discover_badge">Ask Anjali</string>
+    <string name="anjali_discover_hint">Speak your ingredients or dish — Anjali sends automatically when you pause.</string>
+    <string name="anjali_vad_waiting">Listening…</string>
+    <string name="anjali_vad_speaking">Listening… (auto-sends when you pause)</string>
+    <string name="anjali_vad_timeout">Didn’t catch that — tap mic to try again.</string>
+    <string name="anjali_handsfree_loop">Hands-free loop</string>
+    <string name="anjali_finding">Finding recipes…</string>
+    <string name="anjali_discover_chip_1">Paneer &amp; tomatoes</string>
+    <string name="anjali_discover_chip_2">Quick 15-min breakfast</string>
+    <string name="anjali_discover_chip_3">Light dinner under ₹100</string>
+    <string name="anjali_discover_audio_recorded">Voice note recorded (in-app)</string>
     <string name="anjali_idle_hint">Tap the mic and ask anything about this step.</string>
     <string name="anjali_listening">Listening… tap mic to send</string>
     <string name="anjali_thinking">Anjali is thinking…</string>

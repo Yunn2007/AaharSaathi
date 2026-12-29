@@ -1,10 +1,13 @@
 package org.aaharsaathi.android;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -47,6 +50,8 @@ import org.json.JSONObject;
 public final class MainActivity extends AppActivity {
     private static final String DRAFT = "preference_draft";
     private static final String SPOTLIGHT_SEEN = "spotlight_seen";
+    private static final int REQ_HOME_MIC_PERM = 201;
+    private static final int PICK_HOME_AUDIO = 202;
 
     private static final String[] DIET_CODES = {"vegetarian", "vegan", "jain", "eggetarian"};
     private static final String[] DIET_LABELS = {"Vegetarian", "Vegan", "Jain", "Eggetarian"};
@@ -105,6 +110,7 @@ public final class MainActivity extends AppActivity {
     private boolean catalogFixture;
     private OnBackInvokedCallback secondaryBack;
     private SpotlightOverlay activeSpotlight;
+    private AnjaliVoiceOverlay anjaliOverlay;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -678,7 +684,7 @@ public final class MainActivity extends AppActivity {
         anjaliArrow.setImageDrawable(icon(R.drawable.ic_forward, R.color.app_primary));
         anjaliArrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         anjaliCard.addView(anjaliArrow, new LinearLayout.LayoutParams(dp(20), dp(20)));
-        anjaliCard.setOnClickListener(view -> openDiscovery(true, DiscoveryActivity.VOICE_PICKER));
+        anjaliCard.setOnClickListener(view -> openHomeAnjaliOverlay());
 
         LinearLayout.LayoutParams anjaliLp = new LinearLayout.LayoutParams(-1, -2);
         anjaliLp.topMargin = dp(10);
@@ -1547,8 +1553,147 @@ public final class MainActivity extends AppActivity {
         }
     }
 
+    @Override
+    protected void onPause() {
+        if (anjaliOverlay != null) {
+            anjaliOverlay.releaseRecorder();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (anjaliOverlay != null) {
+            anjaliOverlay.releaseRecorder();
+            anjaliOverlay = null;
+        }
+        super.onDestroy();
+    }
+
+    private void openHomeAnjaliOverlay() {
+        if (anjaliOverlay != null) {
+            return;
+        }
+        android.view.ViewGroup host = findViewById(android.R.id.content);
+        if (host == null) {
+            return;
+        }
+        anjaliOverlay = AnjaliVoiceOverlay.forDiscovery(this, new AnjaliVoiceOverlay.Listener() {
+            @Override
+            public void onSubmitAudio(java.io.File audioFile) {
+                dismissHomeAnjali();
+                Intent intent = new Intent(MainActivity.this, DiscoveryActivity.class);
+                intent.putExtra(DiscoveryActivity.EXTRA_INGREDIENT_MODE, true);
+                intent.putExtra(DiscoveryActivity.EXTRA_AUTO_AUDIO_PATH, audioFile.getAbsolutePath());
+                startActivity(intent);
+            }
+
+            @Override
+            public void onQuickCommand(String commandText) {
+                dismissHomeAnjali();
+                Intent intent = new Intent(MainActivity.this, DiscoveryActivity.class);
+                intent.putExtra(DiscoveryActivity.EXTRA_INGREDIENT_MODE, true);
+                intent.putExtra(DiscoveryActivity.EXTRA_AUTO_QUERY, commandText);
+                startActivity(intent);
+            }
+
+            @Override
+            public void onRequestMicPermission() {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                    if (anjaliOverlay != null) {
+                        anjaliOverlay.startRecording();
+                    }
+                } else {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_HOME_MIC_PERM);
+                }
+            }
+
+            @Override
+            public void onPickAudioFile() {
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("audio/*");
+                picker.addCategory(Intent.CATEGORY_OPENABLE);
+                try {
+                    startActivityForResult(picker, PICK_HOME_AUDIO);
+                } catch (android.content.ActivityNotFoundException ignored) {
+                    if (anjaliOverlay != null) {
+                        anjaliOverlay.showError(getString(R.string.picker_unavailable));
+                    }
+                }
+            }
+
+            @Override
+            public void onDismiss() {
+                anjaliOverlay = null;
+            }
+        });
+        host.addView(anjaliOverlay, new android.view.ViewGroup.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        anjaliOverlay.setAlpha(0f);
+        anjaliOverlay.animate().alpha(1f).setDuration(160).start();
+        // Auto-start hands-free VAD listening immediately on open.
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            anjaliOverlay.startRecording();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_HOME_MIC_PERM);
+        }
+    }
+
+    private void dismissHomeAnjali() {
+        if (anjaliOverlay != null) {
+            AnjaliVoiceOverlay overlay = anjaliOverlay;
+            anjaliOverlay = null;
+            overlay.dismiss();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_HOME_MIC_PERM && anjaliOverlay != null) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                anjaliOverlay.startRecording();
+            } else {
+                anjaliOverlay.showError(getString(R.string.anjali_mic_denied));
+            }
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_HOME_AUDIO && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri uri = data.getData();
+            try (var in = getContentResolver().openInputStream(uri);
+                 var out = new java.io.FileOutputStream(new java.io.File(getCacheDir(), "anjali_discover_pick"))) {
+                if (in != null) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                    java.io.File picked = new java.io.File(getCacheDir(), "anjali_discover_pick");
+                    dismissHomeAnjali();
+                    Intent intent = new Intent(this, DiscoveryActivity.class);
+                    intent.putExtra(DiscoveryActivity.EXTRA_INGREDIENT_MODE, true);
+                    intent.putExtra(DiscoveryActivity.EXTRA_AUTO_AUDIO_PATH, picked.getAbsolutePath());
+                    startActivity(intent);
+                }
+            } catch (Exception ignored) {
+                if (anjaliOverlay != null) {
+                    anjaliOverlay.showError(getString(R.string.upload_invalid));
+                }
+            }
+        }
+    }
+
     private void goBack() {
-        if (activeSpotlight != null) {
+        if (anjaliOverlay != null) {
+            dismissHomeAnjali();
+        } else if (activeSpotlight != null) {
             dismissSpotlight();
         } else if (showingSettings || showingKitchen) {
             showHome();
@@ -1566,7 +1711,7 @@ public final class MainActivity extends AppActivity {
     @SuppressLint("GestureBackNavigation")
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (activeSpotlight != null || showingSettings || showingKitchen || editing) {
+        if (anjaliOverlay != null || activeSpotlight != null || showingSettings || showingKitchen || editing) {
             goBack();
         } else {
             super.onBackPressed();
