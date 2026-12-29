@@ -49,6 +49,12 @@ final class ApiClient {
             + "&limit=" + limit + "&include_unverified=" + !verifiedOnly);
     }
 
+    JSONObject browse(String userId, int limit, boolean verifiedOnly)
+            throws IOException, JSONException {
+        return get(API + "/recipes/search?user_id=" + encode(userId)
+            + "&limit=" + limit + "&include_unverified=" + !verifiedOnly);
+    }
+
     JSONObject recipe(long id, String userId) throws IOException, JSONException {
         return get(API + "/recipes/" + id + "?user_id=" + encode(userId));
     }

@@ -33,8 +33,8 @@ public final class MainActivity extends AppActivity {
 
     private static final String[] DIET_CODES = {"vegetarian", "vegan", "jain", "eggetarian"};
     private static final String[] DIET_LABELS = {"Vegetarian", "Vegan", "Jain", "Eggetarian"};
-    private static final String[] ALLERGEN_CODES = {"peanuts", "tree_nuts", "dairy", "gluten", "soy", "eggs", "fish", "sesame"};
-    private static final String[] ALLERGEN_LABELS = {"Peanuts", "Tree nuts", "Dairy", "Gluten", "Soy", "Eggs", "Fish", "Sesame"};
+    private static final String[] ALLERGEN_CODES = {"peanuts", "tree_nuts", "dairy", "gluten", "soy", "eggs", "fish", "shellfish", "sesame"};
+    private static final String[] ALLERGEN_LABELS = {"Peanuts", "Tree nuts", "Dairy", "Gluten", "Soy", "Eggs", "Fish", "Shellfish", "Sesame"};
     private static final String[] GOAL_CODES = {"none", "high_protein", "low_oil", "diabetic_friendly", "low_calorie"};
     private static final String[] GOAL_LABELS = {"No specific goal", "High protein", "Low oil",
         "Diabetic friendly", "Low calorie"};
@@ -189,13 +189,24 @@ public final class MainActivity extends AppActivity {
             try {
                 String userId = Preferences.sync(api, store);
                 fixture = "local-fixture".equals(api.health().optString("environment"));
-                for (String name : new String[]{"Kanda Poha", "Moong Dal Khichdi"}) {
-                    JSONArray matches = api.search(name, userId, 4, true).getJSONArray("results");
+                try {
+                    JSONArray matches = api.browse(userId, 100, true).getJSONArray("results");
                     for (int i = 0; i < matches.length(); i++) {
-                        JSONObject recipe = matches.getJSONObject(i);
-                        if (name.equalsIgnoreCase(recipe.getString("title"))) {
-                            recipes.add(recipe);
-                            break;
+                        recipes.add(matches.getJSONObject(i));
+                    }
+                } catch (ApiClient.HttpError error) {
+                    if (error.status != 422) {
+                        throw error;
+                    }
+                    // Fallback for older backends that required non-empty 'q'.
+                    for (String name : new String[]{"Kanda Poha", "Moong Dal Khichdi"}) {
+                        JSONArray matches = api.search(name, userId, 4, true).getJSONArray("results");
+                        for (int i = 0; i < matches.length(); i++) {
+                            JSONObject recipe = matches.getJSONObject(i);
+                            if (name.equalsIgnoreCase(recipe.getString("title"))) {
+                                recipes.add(recipe);
+                                break;
+                            }
                         }
                     }
                 }
@@ -225,50 +236,63 @@ public final class MainActivity extends AppActivity {
         if (recipes.isEmpty()) {
             parent.addView(text(getString(R.string.no_recipe_ideas), BODY));
         }
-        LinearLayout cards = new LinearLayout(this);
         boolean columns = getResources().getConfiguration().screenWidthDp >= 360
             && getResources().getConfiguration().fontScale <= 1.25f;
-        cards.setOrientation(columns ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams gridSpace = new LinearLayout.LayoutParams(-1, -2);
-        gridSpace.topMargin = dp(6);
-        parent.addView(cards, gridSpace);
-        for (JSONObject recipe : recipes) {
-            LinearLayout slot = new LinearLayout(this);
-            slot.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout.LayoutParams space = columns ? new LinearLayout.LayoutParams(0, -2, 1)
-                : new LinearLayout.LayoutParams(-1, -2);
-            space.topMargin = dp(columns ? 0 : 10);
-            if (cards.getChildCount() > 0 && columns) {
-                space.setMarginStart(dp(12));
-            }
-            cards.addView(slot, space);
-            makeRecipeTile(slot, () -> openRecipe(recipe.optLong("id")));
-            int photo = RecipePayload.photo(recipe);
-            if (photo != 0) {
-                if (columns) {
-                    foodPhoto(slot, photo, 132, 0);
-                } else {
-                    foodPhoto(slot, photo);
+        int perRow = columns ? 2 : 1;
+        for (int i = 0; i < recipes.size(); i += perRow) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowSpace = new LinearLayout.LayoutParams(-1, -2);
+            rowSpace.topMargin = dp(i == 0 ? 6 : 12);
+            parent.addView(row, rowSpace);
+
+            for (int col = 0; col < perRow; col++) {
+                int idx = i + col;
+                LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(0, -2, 1);
+                if (col > 0) {
+                    space.setMarginStart(dp(12));
                 }
+                if (idx >= recipes.size()) {
+                    row.addView(new View(this), space);
+                    continue;
+                }
+                JSONObject recipe = recipes.get(idx);
+                LinearLayout slot = new LinearLayout(this);
+                slot.setOrientation(LinearLayout.VERTICAL);
+                row.addView(slot, space);
+                makeRecipeTile(slot, () -> openRecipe(recipe.optLong("id")));
+                int photo = RecipePayload.photo(recipe);
+                if (photo != 0) {
+                    if (columns) {
+                        foodPhoto(slot, photo, 132, 0);
+                    } else {
+                        foodPhoto(slot, photo);
+                    }
+                }
+                String title = recipe.optString("title");
+                boolean caution = RecipePayload.caution(recipe);
+                String cuisine = recipe.optString("cuisine", "").trim();
+                String badge = getString(caution ? R.string.unverified_title : R.string.verified_recipe);
+                if (photo == 0 && !cuisine.isEmpty()) {
+                    badge = cuisine + " · " + badge;
+                }
+                TextView source = text(badge, 12);
+                source.setTextColor(getColor(caution ? R.color.app_on_warning : R.color.app_primary));
+                source.setPaddingRelative(dp(4), dp(8), dp(4), 0);
+                slot.addView(source);
+                TextView name = text(title, 17);
+                name.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+                name.setPaddingRelative(dp(4), dp(2), dp(4), dp(4));
+                slot.addView(name);
+                String meta = getString(R.string.recipe_minutes, RecipePayload.minutes(recipe));
+                if (!recipe.isNull("est_cost_inr")) {
+                    meta += getString(R.string.recipe_cost, recipe.optDouble("est_cost_inr"));
+                }
+                TextView details = text(meta, LABEL);
+                details.setTextColor(getColor(R.color.app_secondary));
+                details.setPaddingRelative(dp(4), 0, dp(4), 0);
+                slot.addView(details);
             }
-            String title = recipe.optString("title");
-            boolean caution = RecipePayload.caution(recipe);
-            TextView source = text(getString(caution ? R.string.unverified_title : R.string.verified_recipe), 12);
-            source.setTextColor(getColor(caution ? R.color.app_on_warning : R.color.app_primary));
-            source.setPaddingRelative(dp(4), dp(8), dp(4), 0);
-            slot.addView(source);
-            TextView name = text(title, 17);
-            name.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
-            name.setPaddingRelative(dp(4), dp(2), dp(4), dp(4));
-            slot.addView(name);
-            String meta = getString(R.string.recipe_minutes, RecipePayload.minutes(recipe));
-            if (!recipe.isNull("est_cost_inr")) {
-                meta += getString(R.string.recipe_cost, recipe.optDouble("est_cost_inr"));
-            }
-            TextView details = text(meta, LABEL);
-            details.setTextColor(getColor(R.color.app_secondary));
-            details.setPaddingRelative(dp(4), 0, dp(4), 0);
-            slot.addView(details);
         }
     }
 

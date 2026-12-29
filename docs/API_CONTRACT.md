@@ -14,8 +14,8 @@
 |---|---|
 | Local Dev (Android Emulator) | `http://10.0.2.2:8000` |
 | Local Dev (Browser / Postman / iOS Sim) | `http://localhost:8000` |
-| Production (Vercel Serverless) | `https://<your-vercel-domain>.vercel.app` |
-| OpenAPI Interactive Docs | `<base_url>/docs` |
+| Production (Vercel Serverless) | `https://aahar-saathi.vercel.app` |
+| OpenAPI Interactive Docs | `https://aahar-saathi.vercel.app/docs` |
 
 ### Status Badges Used in This Contract
 - **`LIVE`** — Implemented, tested, and merged on `main` right now.
@@ -27,18 +27,26 @@
 - **Zero secrets in Android.** No `SARVAM_API_KEY`, `SERPAPI_API_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` may ever ship in `/android`.
 - **No Supabase direct calls from Android.** All reads/writes go through FastAPI (RLS blocks `anon` access).
 - **Vercel 4.5 MB Payload Limit.** Android MUST compress dish/fridge photos (`JPEG`, max ~`1280px`, quality `75–80%`, target `< 500 KB`) and send only clipped VAD speech segments (not continuous audio streams).
-- **Standard Error Envelope:** FastAPI uses `{"detail": "..."}`:
+- **Standard Error Envelope (Day 5 hardened):** Every error response preserves top-level `"detail"` for compatibility and adds structured `"error"` + `"request_id"` (also echoed via `X-Request-ID` and `X-Process-Time-Ms` headers):
+  ```json
+  {
+    "detail": "Recipe 999 not found.",
+    "error": { "code": "not_found", "message": "Recipe 999 not found.", "status": 404 },
+    "request_id": "a1b2c3d4e5f6"
+  }
+  ```
   | HTTP Code | Meaning | Typical Cause |
   |---|---|---|
   | `200 OK` | Success | Request succeeded |
   | `400 Bad Request` | Business rule error | Invalid diet tag, unsupported file type, empty query |
   | `403 Forbidden` | Safety block | Requested recipe violates user's hard dietary/allergy exclusion |
   | `404 Not Found` | Missing resource | Unknown `recipe_id` |
-  | `413 Payload Too Large` | File too big | Image/audio exceeds 4.5 MB serverless limit |
+  | `413 Payload Too Large` | File too big | Image/audio exceeds 4 MB upload limit |
   | `422 Unprocessable Entity` | Schema validation failed | FastAPI/Pydantic validation error (e.g., `spice_level: 9`) |
-  | `429 Too Many Requests` | Rate limited | External AI/search quota hit |
+  | `429 Too Many Requests` | Rate limited | Per-IP limit hit (`120`/min general, `30`/min AI); includes `Retry-After` |
   | `502 Bad Gateway` | Upstream failure | Supabase / Sarvam AI / SerpAPI error |
   | `503 Service Unavailable` | Misconfigured env | Required server env var missing |
+  | `504 Gateway Timeout` | Timeout | Request exceeded `55s` graceful timeout guard |
 
 ---
 
@@ -53,8 +61,8 @@
 | `"eggetarian"` | Vegetarian + eggs allowed (no meat or fish) |
 
 ### `excluded_allergens` (array of lowercase strings)
-Currently seeded across our 92 canonical ingredients:
-`"dairy"`, `"peanuts"`, `"tree_nuts"`, `"gluten"`, `"soy"`, `"eggs"`, `"fish"`, `"sesame"`
+Currently seeded across our **118 canonical ingredients** (and **82 verified recipes**):
+`"dairy"`, `"peanuts"`, `"tree_nuts"`, `"gluten"`, `"soy"`, `"eggs"`, `"fish"`, `"shellfish"`, `"sesame"`
 
 ### `health_goal` (single enum string — NOT an array)
 `"none"` (default) · `"high_protein"` · `"low_oil"` · `"diabetic_friendly"` · `"low_calorie"`
@@ -762,7 +770,7 @@ Already available inside `backend/app/db/client.py`, `backend/app/db/constants.p
 - **`get_supabase_client()`** (`client.py`) → lazy Supabase client singleton (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`).
 - **`make_token_sorted_slug(title: str) -> str`** (`client.py`) → deterministic canonical slug (`"Paneer Butter Masala"` → `"butter-masala-paneer"`).
 - **`compute_recipe_safety_metadata(ingredients)`** (`client.py`) → deterministic `(diet_tags, allergens)` rollup.
-- **`run_mode_b_match(ingredients, *, user_id=None, sim_threshold=0.4, max_missing=2, apply_dietary_filter=True)`** (`queries.py`) → shared Mode B matcher returning `normalized_tokens`, `unmatched_tokens`, `dietary_filter_applied`, `immediately_cookable`, `upgrade_suggestions`. **Import this inside `POST /api/v1/discover/fridge` instead of duplicating RPC/matching code.**
+- **`run_mode_b_match(ingredients, *, user_id=None, sim_threshold=0.45, max_missing=3, max_upgrades=12, apply_dietary_filter=True)`** (`queries.py`) → shared Mode B matcher returning `normalized_tokens`, `unmatched_tokens`, `dietary_filter_applied`, `immediately_cookable`, `upgrade_suggestions` (with `user_coverage` and `matched_primary_count` for primary-ingredient relevance ranking). **Imported inside `POST /api/v1/discover/fridge`**, which also appends up to 2 `sarvam-105b` standalone fallback recipes (`ai_fallback_used`, `fallback_recipes_added`, `show_caution_banner: true`) when DB hits are sparse/unmatched.
 - **`find_similar_recipe(title, *, similarity_threshold=0.75)`** (`queries.py`) → slug + title similarity dedupe check.
 - **`save_fallback_recipe(title=..., ingredients=..., steps=..., ...)`** (`queries.py`) → safely persists AI-reconstructed dishes (`is_verified=False`) with dedupe and conservative `diet_tags=[]` whenever any ingredient is unmatched.
 - **`DietaryViolationError` / `assert_recipe_safe_for_user(recipe, user_id)` / `filter_recipes_for_user(recipes, user_id)`** (`queries.py`) → Stage 1 deterministic Postgres safety gate (map `DietaryViolationError` to HTTP `403` before any LLM swap call runs).

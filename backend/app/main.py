@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.middleware import HardeningMiddleware, register_exception_handlers
 from app.routes.cook import router as cook_router
 from app.routes.debug import router as debug_router
 from app.routes.debug_ai import router as debug_ai_router
@@ -33,6 +34,7 @@ else:
     _allow_origins = [origin.strip() for origin in _raw_origins.split(",") if origin.strip()]
     _allow_credentials = True
 
+app.add_middleware(HardeningMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allow_origins,
@@ -40,6 +42,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+register_exception_handlers(app)
 
 
 @app.get("/", tags=["meta"])
