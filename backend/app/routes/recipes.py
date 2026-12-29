@@ -106,22 +106,26 @@ def _resolve_canonical_query_tokens(query_tokens: list[str]) -> set[str]:
     }
 
 
+_FEATURED_BROWSE_TITLES = ("kanda poha", "moong dal khichdi")
+
+
 @router.get("/search")
 async def search_recipes(
-    q: str = Query(..., min_length=1, max_length=120),
+    q: str = Query(default="", max_length=120),
     user_id: str | None = Query(default=None, max_length=128),
-    limit: int = Query(default=10, ge=1, le=30),
+    limit: int = Query(default=10, ge=1, le=100),
     include_unverified: bool = Query(default=True),
 ) -> dict[str, Any]:
-    """Fuzzy recipe search with canonical alias support and verified-first ranking."""
+    """Fuzzy recipe search (or full catalog browse when 'q' is blank) with verified-first ranking."""
     cleaned_q = q.strip()
-    query_tokens = _tokenize(cleaned_q)
-    if not query_tokens:
+    is_browse = not cleaned_q
+    query_tokens = [] if is_browse else _tokenize(cleaned_q)
+    if not is_browse and not query_tokens:
         raise HTTPException(status_code=400, detail="Query 'q' must contain searchable text.")
 
     try:
         hard_diet_tags, excluded_allergens, filter_applied = fetch_user_safety_profile(user_id)
-        canonical_tokens = _resolve_canonical_query_tokens(query_tokens)
+        canonical_tokens = set() if is_browse else _resolve_canonical_query_tokens(query_tokens)
 
         client = get_supabase_client()
         query = client.table("recipes").select(
@@ -147,14 +151,30 @@ async def search_recipes(
             if not is_safe:
                 continue
 
-        score = _score_recipe_against_query(recipe, cleaned_q, query_tokens, canonical_tokens)
-        if score >= _MIN_SEARCH_SCORE:
-            scored_results.append(format_recipe_summary(recipe, match_score=score))
+        if is_browse:
+            scored_results.append(format_recipe_summary(recipe, match_score=1.0))
+        else:
+            score = _score_recipe_against_query(recipe, cleaned_q, query_tokens, canonical_tokens)
+            if score >= _MIN_SEARCH_SCORE:
+                scored_results.append(format_recipe_summary(recipe, match_score=score))
 
-    # Strict verified-first ranking: verified recipes always outrank unverified entries
-    scored_results.sort(
-        key=lambda item: (not item["is_verified"], -item["match_score"], item["title"].lower())
-    )
+    # Strict verified-first ranking: verified recipes always outrank unverified entries.
+    # For browse mode, surface the two hero-photo dishes first, then the rest alphabetically.
+    if is_browse:
+        scored_results.sort(
+            key=lambda item: (
+                not item["is_verified"],
+                item["title"].lower() not in _FEATURED_BROWSE_TITLES,
+                _FEATURED_BROWSE_TITLES.index(item["title"].lower())
+                if item["title"].lower() in _FEATURED_BROWSE_TITLES
+                else 99,
+                item["title"].lower(),
+            )
+        )
+    else:
+        scored_results.sort(
+            key=lambda item: (not item["is_verified"], -item["match_score"], item["title"].lower())
+        )
     limited = scored_results[:limit]
 
     return {
