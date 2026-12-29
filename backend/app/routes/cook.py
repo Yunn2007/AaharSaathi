@@ -51,6 +51,7 @@ class PersonalizeRequest(BaseModel):
     health_goal: HealthGoal = "none"
     spice_level: int = Field(default=3, ge=1, le=5)
     sweetness_level: int = Field(default=3, ge=1, le=5)
+    protein_target_grams: int | None = Field(default=None, ge=10, le=120)
 
 
 class PrefetchRequest(BaseModel):
@@ -159,6 +160,7 @@ async def personalize_recipe_route(
             health_goal=body.health_goal,
             spice_level=body.spice_level,
             sweetness_level=body.sweetness_level,
+            protein_target_grams=body.protein_target_grams,
         )
     except DietarySafetyViolation as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

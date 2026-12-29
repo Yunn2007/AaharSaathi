@@ -19,6 +19,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
@@ -33,6 +34,8 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 abstract class AppActivity extends Activity {
@@ -52,10 +55,37 @@ abstract class AppActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        getWindow().setStatusBarColor(getColor(R.color.app_surface));
+        getWindow().setNavigationBarColor(getColor(R.color.app_surface));
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
         } else {
             getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        applyLightSystemBars();
+    }
+
+    private void applyLightSystemBars() {
+        getWindow().setStatusBarColor(getColor(R.color.app_surface));
+        getWindow().setNavigationBarColor(getColor(R.color.app_surface));
+        if (Build.VERSION.SDK_INT >= 30 && getResources().getBoolean(R.bool.app_light_bars)) {
+            View decor = getWindow().peekDecorView();
+            if (decor != null) {
+                WindowInsetsController controller = decor.getWindowInsetsController();
+                if (controller != null) {
+                    controller.setSystemBarsAppearance(
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    );
+                }
+            }
         }
     }
 
@@ -75,15 +105,51 @@ abstract class AppActivity extends Activity {
         return page(title, up, true);
     }
 
+    View homeLanguageButton;
+
     LinearLayout homePage(String language, String languageCode, Runnable chooseLanguage) {
+        return homePage(language, languageCode, chooseLanguage, null);
+    }
+
+    LinearLayout homePage(String language, String languageCode, Runnable chooseLanguage, Runnable showHelp) {
         LinearLayout body = page("", null, false);
         LinearLayout bar = (LinearLayout) root.getChildAt(0);
+        if (showHelp != null) {
+            Button help = new Button(this);
+            help.setText("?");
+            help.setTextSize(16);
+            help.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            help.setTextColor(getColor(R.color.app_primary));
+            help.setAllCaps(false);
+            help.setMinimumWidth(dp(44));
+            help.setMinWidth(dp(44));
+            help.setMinimumHeight(dp(44));
+            help.setMinHeight(dp(44));
+            help.setPadding(0, 0, 0, 0);
+            help.setStateListAnimator(null);
+            help.setContentDescription(getString(R.string.help_tutorial));
+            help.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(getColor(R.color.app_ripple)),
+                shape(R.color.app_primary_container, 22, 0),
+                shape(R.color.app_on_primary, 22, 0)
+            ));
+            help.setOnClickListener(view -> showHelp.run());
+            LinearLayout.LayoutParams helpLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+            helpLp.setMarginEnd(dp(8));
+            bar.addView(help, helpLp);
+        }
         boolean compact = getResources().getConfiguration().screenWidthDp < 360
             || getResources().getConfiguration().fontScale > 1.25f;
         Button select = button(compact ? languageCode.toUpperCase(java.util.Locale.ROOT) : language, false);
+        select.setTextSize(13);
+        select.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        select.setMinimumHeight(dp(40));
+        select.setPaddingRelative(dp(14), dp(6), dp(14), dp(6));
+        styleButton(select, R.color.app_panel, R.color.app_primary, R.color.app_outline, 20, false);
         select.setContentDescription(getString(R.string.saved_body, language));
         select.setOnClickListener(view -> chooseLanguage.run());
         bar.addView(select, new LinearLayout.LayoutParams(WRAP, WRAP));
+        homeLanguageButton = select;
         return body;
     }
 
@@ -342,6 +408,7 @@ abstract class AppActivity extends Activity {
         choice.setTypeface(Typeface.DEFAULT);
         choice.setPaddingRelative(dp(12), dp(12), dp(12), dp(12));
         choice.setCompoundDrawablePadding(dp(8));
+        choice.setMaxLines(3);
         choice.setCompoundDrawablesRelativeWithIntrinsicBounds(
             icon(symbol, R.color.app_primary), null, null, null
         );
@@ -479,6 +546,12 @@ abstract class AppActivity extends Activity {
     }
 
     void chipGrid2(LinearLayout parent, String[] labels, String[] keys, Set<String> selected) {
+        chipGrid2(parent, labels, keys, selected, null);
+    }
+
+    void chipGrid2(LinearLayout parent, String[] labels, String[] keys, Set<String> selected,
+                   BiConsumer<String, Boolean> onToggle) {
+        List<Button> allChips = new ArrayList<>();
         for (int i = 0; i < keys.length; i += 2) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -509,6 +582,7 @@ abstract class AppActivity extends Activity {
                 chip.setStateListAnimator(null);
                 chip.setText(label);
                 applyChipStyle(chip, selected.contains(key), false);
+                allChips.add(chip);
                 chip.setOnClickListener(view -> {
                     boolean nowSelected;
                     if (selected.contains(key)) {
@@ -518,7 +592,14 @@ abstract class AppActivity extends Activity {
                         selected.add(key);
                         nowSelected = true;
                     }
-                    applyChipStyle(chip, nowSelected, false);
+                    if (onToggle != null) {
+                        onToggle.accept(key, nowSelected);
+                        for (int j = 0; j < allChips.size(); j++) {
+                            applyChipStyle(allChips.get(j), selected.contains(keys[j]), false);
+                        }
+                    } else {
+                        applyChipStyle(chip, nowSelected, false);
+                    }
                 });
                 row.addView(chip, cell);
             }
@@ -562,6 +643,11 @@ abstract class AppActivity extends Activity {
     }
 
     void goalCards(LinearLayout parent, String[] labels, String[] descriptions, String[] keys, String[] selectedGoal) {
+        goalCards(parent, labels, descriptions, keys, selectedGoal, null);
+    }
+
+    void goalCards(LinearLayout parent, String[] labels, String[] descriptions, String[] keys,
+                   String[] selectedGoal, Consumer<String> onSelect) {
         boolean singleColumn = getResources().getConfiguration().screenWidthDp < 340
             || getResources().getConfiguration().fontScale > 1.3f;
         int perRow = singleColumn ? 1 : 2;
@@ -617,6 +703,9 @@ abstract class AppActivity extends Activity {
                 card.setOnClickListener(view -> {
                     selectedGoal[0] = key;
                     refreshGoalCards(cards, titles, subs, keys, selectedGoal[0]);
+                    if (onSelect != null) {
+                        onSelect.accept(key);
+                    }
                 });
             }
         }

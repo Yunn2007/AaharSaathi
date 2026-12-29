@@ -42,6 +42,7 @@ public final class DiscoveryActivity extends AppActivity {
     static final String EXTRA_RECIPE_ID = "recipe_id";
     static final String EXTRA_INPUT_ACTION = "input_action";
     static final String LAST_RECIPE = "last_recipe_id:" + BuildConfig.API_BASE_URL;
+    static final String LAST_RECIPE_TITLE = "last_recipe_title:" + BuildConfig.API_BASE_URL;
     static final int TAKE_PHOTO = 1;
     static final int VOICE_PICKER = 5;
     private static final int PICK_PHOTO = 2;
@@ -602,7 +603,10 @@ public final class DiscoveryActivity extends AppActivity {
                         }
                         liveDetail = detail;
                         activeRecipe = parsed;
-                        store.edit().putLong(LAST_RECIPE, id).apply();
+                        store.edit()
+                            .putLong(LAST_RECIPE, id)
+                            .putString(LAST_RECIPE_TITLE, parsed.title())
+                            .apply();
                         render(Page.RECIPE);
                     }
                 });

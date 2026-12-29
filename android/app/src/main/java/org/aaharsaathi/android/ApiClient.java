@@ -72,11 +72,15 @@ final class ApiClient {
 
     JSONObject personalize(long recipeId, String userId, Preferences preferences)
             throws IOException, JSONException {
-        return postJson(API + "/recipes/" + recipeId + "/personalize", new JSONObject()
+        JSONObject payload = new JSONObject()
             .put("user_id", userId)
             .put("health_goal", preferences.goal)
             .put("spice_level", preferences.spice)
-            .put("sweetness_level", preferences.sweetness));
+            .put("sweetness_level", preferences.sweetness);
+        if ("high_protein".equals(preferences.goal) && preferences.proteinTargetGrams > 0) {
+            payload.put("protein_target_grams", preferences.proteinTargetGrams);
+        }
+        return postJson(API + "/recipes/" + recipeId + "/personalize", payload);
     }
 
     JSONObject prefetch(long recipeId, String userId, String language) throws IOException, JSONException {
