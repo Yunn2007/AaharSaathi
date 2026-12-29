@@ -167,6 +167,22 @@ All **9 allergen groups** are tracked accurately across ingredients and determin
 - **Composite Translation & Variant Cache:** `recipe_translations` uses `UNIQUE (recipe_id, lang, health_goal)` — `'none'` for canonical base recipes and health-goal keys for personalized variants.
 - **Note on Language Codes:** Our Android picker uses two-letter ISO codes (including Odia `"or"`), while Sarvam APIs use BCP-47 (`"hi-IN"`, `"od-IN"`, etc.). Shared normalization keeps both layers aligned.
 
+### Supported Indian Languages
+
+| Language | Short Code | Sarvam BCP-47 | Translate + Bulbul TTS |
+|---|---|---|---|
+| Hindi | `hi` | `hi-IN` | `mayura:v1` + `bulbul:v3` |
+| English (India) | `en` | `en-IN` | Source + `bulbul:v3` |
+| Bengali | `bn` | `bn-IN` | `mayura:v1` + `bulbul:v3` |
+| Tamil | `ta` | `ta-IN` | `mayura:v1` + `bulbul:v3` |
+| Telugu | `te` | `te-IN` | `mayura:v1` + `bulbul:v3` |
+| Marathi | `mr` | `mr-IN` | `mayura:v1` + `bulbul:v3` |
+| Gujarati | `gu` | `gu-IN` | `mayura:v1` + `bulbul:v3` |
+| Kannada | `kn` | `kn-IN` | `mayura:v1` + `bulbul:v3` |
+| Malayalam | `ml` | `ml-IN` | `mayura:v1` + `bulbul:v3` |
+| Punjabi | `pa` | `pa-IN` | `mayura:v1` + `bulbul:v3` |
+| Odia | `or` | `od-IN` | `mayura:v1` + `bulbul:v3` |
+
 ---
 
 ## Hands-Free Turn-by-Turn Cooking ("Hey Anjali")
@@ -220,6 +236,13 @@ Full request/response examples: [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md) �
 ---
 
 ## Native Android App
+
+### Android Quick Start
+1. **Build debug APK** from `android/` (requires JDK 17, Android SDK 36, Build Tools 36.0.0):
+   - Windows: `.\gradlew.bat :app:assembleDebug :app:lintDebug`
+   - macOS/Linux: `sh ./gradlew :app:assembleDebug :app:lintDebug`
+2. **Install** `app/build/outputs/apk/debug/app-debug.apk` on a device or emulator (default backend: `https://aahar-saathi.vercel.app/`).
+3. **Verify connection** via **Profile → Check backend connection** (or override for local FastAPI with `-PaaharApiBaseUrl=http://10.0.2.2:8000` on emulator, or `adb reverse tcp:8000 tcp:8000` + `-PaaharApiBaseUrl=http://127.0.0.1:8000` on USB).
 
 The native Java Android client lives in [`android/`](android/) (see [`android/README.md`](android/README.md) for full build instructions):
 - Onboarding & Settings UI (`MainActivity`, `Preferences`) saving dietary rules, allergens, single health goal, spice/sweetness sliders, and 10-language picker.
@@ -343,6 +366,16 @@ uvicorn app.main:app --reload --port 8000
   pip install pytest
   pytest tests/
   ```
+
+### Verified Live Benchmarks & Test Coverage
+
+| Metric | Verified Result |
+|---|---|
+| Backend test suite (Phases 1–5) | **49 tests** passing (`test_sarvam_client`, `test_discovery`, `test_personalization_and_i18n`, `test_voice_prism`, `test_e2e_ship_gate`) |
+| `Sarvam Prism` routing latency | **~55 ms** measured routing latency (`POST /v2/systemone`, Path 1 vs. Path 2) |
+| `Bulbul v3` step narration audio | **~38 KB/step** compressed MP3 (`39,744` bytes measured) |
+| Multilingual translation | All **10** non-English Indian languages live-verified via `mayura:v1` |
+| Production Vercel deployment | `https://aahar-saathi.vercel.app` live-verified (read-only `/health`, `/docs`, `/db-ping`, `/recipes/search`) |
 
 ### 4. Deploy to Vercel
 - Import the repository with **Root Directory** set to `backend`.

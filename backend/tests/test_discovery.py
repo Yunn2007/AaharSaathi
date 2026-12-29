@@ -478,3 +478,155 @@ def test_live_phase2_integrations() -> None:
         f"live_catalog_hit={live_catalog_hit} "
         f"verified={str(verified).lower()}"
     )
+
+
+@pytest.mark.parametrize(
+    "bad_query",
+    ["cement biryani", "iPhone curry", "asdfghjkl", "12345", "???", "aaaaaa"],
+)
+def test_mode_a_deterministic_rejects_call_no_external_services(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_query: str,
+) -> None:
+    def _fail(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("External service or DB should not be called")
+
+    monkeypatch.setattr(discovery_mod, "SarvamClient", _fail)
+    monkeypatch.setattr(discovery_mod, "SerpAPIClient", _fail)
+    monkeypatch.setattr(discovery_mod, "find_similar_recipe", _fail)
+    monkeypatch.setattr(discovery_mod, "save_fallback_recipe", _fail)
+
+    with TestClient(app) as client:
+        response = client.post("/api/v1/discover/dish", data={"query": bad_query})
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "real, edible" in detail.lower()
+
+
+@pytest.mark.parametrize(
+    "valid_query",
+    ["paper dosa", "rock salt", "aloo gobi", "glass noodles", "mud cake"],
+)
+def test_validate_dish_query_basic_allows_legitimate_foods(valid_query: str) -> None:
+    discovery_mod.validate_dish_query_basic(valid_query)
+
+
+def test_mode_a_vision_non_food_returns_400_without_saving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SARVAM_API_KEY", _FAKE_SARVAM_KEY)
+    monkeypatch.setenv("SERPAPI_API_KEY", _FAKE_SERPAPI_KEY)
+
+    save_called = False
+
+    def sarvam_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "dish_name": "laptop",
+                                    "is_food": False,
+                                    "rejection_reason": "Shows electronics",
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    class _MockSarvam(SarvamClient):
+        def __init__(self) -> None:
+            super().__init__(transport=httpx.MockTransport(sarvam_handler))
+
+    class _MockSerpAPI(SerpAPIClient):
+        def __init__(self) -> None:
+            super().__init__(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+
+    def _mock_save(**kwargs: Any) -> dict[str, Any]:
+        nonlocal save_called
+        save_called = True
+        raise AssertionError("save_fallback_recipe must not be called for non-food image")
+
+    monkeypatch.setattr(discovery_mod, "SarvamClient", _MockSarvam)
+    monkeypatch.setattr(discovery_mod, "SerpAPIClient", _MockSerpAPI)
+    monkeypatch.setattr(discovery_mod, "save_fallback_recipe", _mock_save)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/discover/dish",
+            files={"image": ("laptop.png", _make_png(16, 16), "image/png")},
+        )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "edible dish" in detail.lower()
+    assert "Shows electronics" in detail
+    assert save_called is False
+
+
+def test_mode_a_llm_invalid_dish_returns_400_without_saving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SARVAM_API_KEY", _FAKE_SARVAM_KEY)
+    monkeypatch.setenv("SERPAPI_API_KEY", _FAKE_SERPAPI_KEY)
+
+    save_called = False
+
+    def sarvam_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "is_valid_dish": False,
+                                    "rejection_reason": "Cloud soup is not a real edible dish.",
+                                    "suggestion": "Try Tomato Shorba or Clear Vegetable Soup.",
+                                }
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    def serpapi_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"organic_results": []})
+
+    class _MockSarvam(SarvamClient):
+        def __init__(self) -> None:
+            super().__init__(transport=httpx.MockTransport(sarvam_handler))
+
+    class _MockSerpAPI(SerpAPIClient):
+        def __init__(self) -> None:
+            super().__init__(transport=httpx.MockTransport(serpapi_handler))
+
+    def _mock_save(**kwargs: Any) -> dict[str, Any]:
+        nonlocal save_called
+        save_called = True
+        raise AssertionError("save_fallback_recipe must not be called for invalid dish")
+
+    monkeypatch.setattr(discovery_mod, "SarvamClient", _MockSarvam)
+    monkeypatch.setattr(discovery_mod, "SerpAPIClient", _MockSerpAPI)
+    monkeypatch.setattr(discovery_mod, "find_similar_recipe", lambda *a, **kw: None)
+    monkeypatch.setattr(discovery_mod, "save_fallback_recipe", _mock_save)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/discover/dish",
+            data={"query": "cloud soup"},
+        )
+
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "Cloud soup is not a real edible dish." in detail
+    assert "Try Tomato Shorba or Clear Vegetable Soup." in detail
+    assert save_called is False
