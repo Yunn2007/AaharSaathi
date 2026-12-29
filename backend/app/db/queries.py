@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+import json
+from pathlib import Path
 from typing import Any
 
 from app.db.client import (
@@ -10,6 +12,31 @@ from app.db.client import (
     get_supabase_client,
     make_token_sorted_slug,
 )
+
+_RECIPE_IMAGES_PATH = Path(__file__).resolve().parent / "recipe_images.json"
+
+
+def _load_recipe_images() -> dict[str, str]:
+    try:
+        if _RECIPE_IMAGES_PATH.is_file():
+            data = json.loads(_RECIPE_IMAGES_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): str(v) for k, v in data.items() if v}
+    except Exception:
+        pass
+    return {}
+
+
+RECIPE_IMAGES: dict[str, str] = _load_recipe_images()
+
+
+def get_recipe_image_url(recipe: dict[str, Any]) -> str | None:
+    """Resolve image_url from DB row if present, else static curated slug map."""
+    direct = recipe.get("image_url")
+    if direct and str(direct).strip():
+        return str(direct).strip()
+    slug = str(recipe.get("slug") or "").strip()
+    return RECIPE_IMAGES.get(slug)
 
 
 def fetch_user_safety_profile(user_id: str | None) -> tuple[list[str], list[str], bool]:
@@ -262,6 +289,7 @@ def format_recipe_summary(recipe: dict[str, Any], *, match_score: float | None =
         "title": recipe["title"],
         "slug": recipe["slug"],
         "cuisine": recipe.get("cuisine", "Indian"),
+        "image_url": get_recipe_image_url(recipe),
         "prep_time_min": int(recipe.get("prep_time_min", 0)),
         "cook_time_min": int(recipe.get("cook_time_min", 0)),
         "servings": int(recipe.get("servings", 2)),

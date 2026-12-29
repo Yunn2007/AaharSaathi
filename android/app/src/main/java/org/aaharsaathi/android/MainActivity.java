@@ -262,18 +262,15 @@ public final class MainActivity extends AppActivity {
                 row.addView(slot, space);
                 makeRecipeTile(slot, () -> openRecipe(recipe.optLong("id")));
                 int photo = RecipePayload.photo(recipe);
-                if (photo != 0) {
-                    if (columns) {
-                        foodPhoto(slot, photo, 132, 0);
-                    } else {
-                        foodPhoto(slot, photo);
-                    }
-                }
+                String imageUrl = recipe.optString("image_url", "");
+                int photoHeight = columns ? 132 : Math.max(112, Math.min(232,
+                    Math.round((getResources().getConfiguration().screenWidthDp - 40) / 1.85f)));
+                remoteFoodPhoto(slot, imageUrl, photo, photoHeight, columns ? 0 : 8);
                 String title = recipe.optString("title");
                 boolean caution = RecipePayload.caution(recipe);
                 String cuisine = recipe.optString("cuisine", "").trim();
                 String badge = getString(caution ? R.string.unverified_title : R.string.verified_recipe);
-                if (photo == 0 && !cuisine.isEmpty()) {
+                if (!cuisine.isEmpty()) {
                     badge = cuisine + " · " + badge;
                 }
                 TextView source = text(badge, 12);

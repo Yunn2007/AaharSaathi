@@ -3,6 +3,8 @@ package org.aaharsaathi.android;
 import android.app.Activity;
 import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -11,6 +13,13 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.LruCache;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.RelativeSizeSpan;
@@ -36,6 +45,13 @@ abstract class AppActivity extends Activity {
     static final int HEADLINE = 32;
     private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
+    private static final ExecutorService IMAGE_LOADER = Executors.newFixedThreadPool(4);
+    private static final LruCache<String, Bitmap> IMAGE_CACHE = new LruCache<>(16 * 1024) {
+        @Override
+        protected int sizeOf(String key, Bitmap value) {
+            return value.getByteCount() / 1024;
+        }
+    };
 
     ScrollView screen;
     private LinearLayout root;
@@ -242,6 +258,86 @@ abstract class AppActivity extends Activity {
         LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(MATCH, dp(height));
         space.topMargin = dp(topMargin);
         parent.addView(photo, space);
+    }
+
+    void remoteFoodPhoto(LinearLayout parent, String imageUrl, int fallbackDrawable, int height, int topMargin) {
+        if (fallbackDrawable != 0) {
+            foodPhoto(parent, fallbackDrawable, height, topMargin);
+            return;
+        }
+        String url = imageUrl == null ? "" : imageUrl.trim();
+        if (!url.startsWith("https://")) {
+            return;
+        }
+        ImageView photo = new ImageView(this);
+        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        photo.setBackground(shape(R.color.app_panel, 14, 0));
+        photo.setClipToOutline(true);
+        photo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(MATCH, dp(height));
+        space.topMargin = dp(topMargin);
+        parent.addView(photo, space);
+
+        Bitmap cached = IMAGE_CACHE.get(url);
+        if (cached != null) {
+            photo.setImageBitmap(cached);
+            return;
+        }
+        photo.setTag(url);
+        IMAGE_LOADER.execute(() -> {
+            Bitmap bitmap = fetchBitmap(url);
+            if (bitmap == null) {
+                return;
+            }
+            IMAGE_CACHE.put(url, bitmap);
+            runOnUiThread(() -> {
+                if (!isDestroyed() && url.equals(photo.getTag())) {
+                    photo.setImageBitmap(bitmap);
+                }
+            });
+        });
+    }
+
+    private static Bitmap fetchBitmap(String imageUrl) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(imageUrl).openConnection();
+            conn.setConnectTimeout(6_000);
+            conn.setReadTimeout(8_000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            try (InputStream stream = conn.getInputStream();
+                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = stream.read(buf)) != -1) {
+                    if (out.size() + n > 4_000_000) {
+                        return null;
+                    }
+                    out.write(buf, 0, n);
+                }
+                byte[] bytes = out.toByteArray();
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                int sample = 1;
+                while (Math.max(bounds.outWidth, bounds.outHeight) / sample > 800) {
+                    sample *= 2;
+                }
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = sample;
+                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
     }
 
     void outlineInput(EditText field) {

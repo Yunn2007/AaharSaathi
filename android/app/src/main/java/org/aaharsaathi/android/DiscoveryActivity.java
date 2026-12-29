@@ -563,6 +563,7 @@ public final class DiscoveryActivity extends AppActivity {
         String title = model.optString("title");
         LinearLayout card = panel(parent, title, caution ? R.color.app_warning : R.color.app_panel,
             caution ? R.color.app_on_warning : R.color.app_ink);
+        remoteFoodPhoto(card, model.optString("image_url", ""), RecipePayload.photo(model), 148, 4);
         if (caution) {
             card.addView(text(getString(R.string.unverified_body), LABEL));
         }
@@ -656,9 +657,10 @@ public final class DiscoveryActivity extends AppActivity {
         int photo = liveDetail == null
             ? (recipe == PreviewCatalog.KHICHDI ? R.drawable.moong_dal_khichdi : 0)
             : RecipePayload.photo(liveDetail);
-        if (photo != 0) {
-            foodPhoto(content, photo);
-        }
+        String heroUrl = liveDetail == null ? "" : liveDetail.optString("image_url", "");
+        int heroHeight = Math.max(112, Math.min(232,
+            Math.round((getResources().getConfiguration().screenWidthDp - 40) / 1.85f)));
+        remoteFoodPhoto(content, heroUrl, photo, heroHeight, 8);
         if (liveDetail != null) {
             String meta = getString(R.string.recipe_minutes, RecipePayload.minutes(liveDetail));
             if (!liveDetail.isNull("est_cost_inr")) {
