@@ -1625,6 +1625,9 @@ public final class MainActivity extends AppActivity {
             @Override
             public void onDismiss() {
                 anjaliOverlay = null;
+                if (!editing && !showingSettings && !showingKitchen) {
+                    registerSecondaryBack(false);
+                }
             }
         });
         host.addView(anjaliOverlay, new android.view.ViewGroup.LayoutParams(
@@ -1633,6 +1636,7 @@ public final class MainActivity extends AppActivity {
         ));
         anjaliOverlay.setAlpha(0f);
         anjaliOverlay.animate().alpha(1f).setDuration(160).start();
+        registerSecondaryBack(true);
         // Auto-start hands-free VAD listening immediately on open.
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             anjaliOverlay.startRecording();

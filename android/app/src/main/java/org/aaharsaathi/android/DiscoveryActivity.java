@@ -100,8 +100,12 @@ public final class DiscoveryActivity extends AppActivity {
     private Button timerButton;
     private LinearLayout stepContent;
     private TextView feedback;
+    private static final String AUTO_READ_PREF = "auto_read_steps";
     private TextToSpeech speech;
     private boolean speechReady;
+    private boolean autoReadEnabled;
+    private boolean isSpeaking;
+    private Button readAloudButton;
     private String pendingSpeech;
     private AnjaliVoiceOverlay anjaliOverlay;
     private File lastTtsReplyFile;
@@ -110,6 +114,9 @@ public final class DiscoveryActivity extends AppActivity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         store = getSharedPreferences(Preferences.STORE, MODE_PRIVATE);
+        autoReadEnabled = state != null
+            ? state.getBoolean(AUTO_READ_PREF, store.getBoolean(AUTO_READ_PREF, false))
+            : store.getBoolean(AUTO_READ_PREF, false);
         ingredientMode = getIntent().getBooleanExtra(EXTRA_INGREDIENT_MODE, false);
         directRecipe = getIntent().hasExtra(EXTRA_RECIPE_ID);
         if (state != null) {
@@ -223,6 +230,7 @@ public final class DiscoveryActivity extends AppActivity {
             state.putString("cooking_language", cookingLanguage);
         }
         state.putInt("cooking_notice", cookingNotice);
+        state.putBoolean(AUTO_READ_PREF, autoReadEnabled);
     }
 
     @Override
@@ -300,6 +308,7 @@ public final class DiscoveryActivity extends AppActivity {
         stopSpeech();
         input = null;
         timerText = null;
+        readAloudButton = null;
         stepContent = null;
         feedback = null;
         currentPage = page;
@@ -1048,9 +1057,23 @@ public final class DiscoveryActivity extends AppActivity {
             stepContent.addView(instructionTitle);
         }
         stepContent.addView(instruction);
-        Button read = addButton(content, R.string.read_step);
-        leadingIcon(read, R.drawable.ic_speaker);
-        read.setOnClickListener(view -> readAloud(step.instruction()));
+        readAloudButton = pillButton(getString(R.string.read_aloud_off), false);
+        readAloudButton.setMinimumHeight(dp(52));
+        styleReadAloudButton();
+        LinearLayout.LayoutParams readSpace = new LinearLayout.LayoutParams(-1, -2);
+        readSpace.topMargin = dp(14);
+        content.addView(readAloudButton, readSpace);
+        readAloudButton.setOnClickListener(view -> {
+            autoReadEnabled = !autoReadEnabled;
+            store.edit().putBoolean(AUTO_READ_PREF, autoReadEnabled).apply();
+            if (autoReadEnabled) {
+                styleReadAloudButton();
+                readAloud(step.instruction());
+            } else {
+                stopSpeech();
+                styleReadAloudButton();
+            }
+        });
 
         Button heyAnjali = pillButton(getString(R.string.hey_anjali), false);
         heyAnjali.setMinimumHeight(dp(52));
@@ -1065,8 +1088,8 @@ public final class DiscoveryActivity extends AppActivity {
             shape(R.color.app_on_primary, 26, 0)
         ));
         android.graphics.drawable.Drawable micDrawable = icon(R.drawable.ic_mic, R.color.app_accent);
-        heyAnjali.setCompoundDrawablesRelativeWithIntrinsicBounds(micDrawable, null, null, null);
-        heyAnjali.setCompoundDrawablePadding(dp(10));
+        heyAnjali.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null);
+        heyAnjali.setText(centeredIconLabel(micDrawable, getString(R.string.hey_anjali)));
         heyAnjali.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams anjaliSpace = new LinearLayout.LayoutParams(-1, -2);
         anjaliSpace.topMargin = dp(10);
@@ -1135,6 +1158,55 @@ public final class DiscoveryActivity extends AppActivity {
         });
         actionPair(actionArea(), previous, next);
         updateTimer();
+        if (autoReadEnabled) {
+            content.post(() -> {
+                if (currentPage == Page.COOKING && autoReadEnabled && !isDestroyed()) {
+                    readAloud(step.instruction());
+                }
+            });
+        }
+    }
+
+    private void styleReadAloudButton() {
+        if (readAloudButton == null) {
+            return;
+        }
+        int labelRes = !autoReadEnabled ? R.string.read_aloud_off
+            : (isSpeaking ? R.string.read_aloud_speaking : R.string.read_aloud_on);
+        int fillRes = autoReadEnabled ? R.color.app_primary_container : R.color.app_panel;
+        int strokeRes = autoReadEnabled ? R.color.app_primary : R.color.app_outline;
+        int strokeWidth = autoReadEnabled ? 2 : 1;
+        int inkRes = autoReadEnabled ? R.color.app_primary : R.color.app_ink;
+
+        readAloudButton.setText(labelRes);
+        readAloudButton.setTextColor(getColor(inkRes));
+        readAloudButton.setTypeface(android.graphics.Typeface.DEFAULT,
+            autoReadEnabled ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColor(fillRes));
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(strokeWidth), getColor(strokeRes));
+        readAloudButton.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(getColor(R.color.app_ripple)),
+            bg,
+            shape(R.color.app_on_primary, 26, 0)
+        ));
+        android.graphics.drawable.Drawable spk = icon(R.drawable.ic_speaker,
+            autoReadEnabled ? R.color.app_primary : R.color.app_secondary);
+        readAloudButton.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null);
+        readAloudButton.setText(centeredIconLabel(spk, getString(labelRes)));
+        readAloudButton.setGravity(Gravity.CENTER);
+    }
+
+    private CharSequence centeredIconLabel(android.graphics.drawable.Drawable drawable, String label) {
+        int size = dp(20);
+        drawable.setBounds(0, 0, size, size);
+        android.text.SpannableString span = new android.text.SpannableString("   " + label);
+        android.text.style.ImageSpan imageSpan = Build.VERSION.SDK_INT >= 29
+            ? new android.text.style.ImageSpan(drawable, android.text.style.ImageSpan.ALIGN_CENTER)
+            : new android.text.style.ImageSpan(drawable, android.text.style.ImageSpan.ALIGN_BASELINE);
+        span.setSpan(imageSpan, 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
     }
 
     private void updateTimer() {
@@ -1197,12 +1269,16 @@ public final class DiscoveryActivity extends AppActivity {
             playback.setDataSource(audio.getFD());
             playback.setOnPreparedListener(ready -> {
                 if (player == ready) {
+                    isSpeaking = true;
+                    styleReadAloudButton();
                     ready.start();
                 }
             });
             playback.setOnCompletionListener(finished -> {
                 if (player == finished) {
                     stopPlayback();
+                    isSpeaking = false;
+                    styleReadAloudButton();
                     if (anjaliOverlay != null && anjaliOverlay.isHandsFreeLoopOn()) {
                         anjaliOverlay.rearmListeningAfterSpeech();
                     }
@@ -1240,6 +1316,8 @@ public final class DiscoveryActivity extends AppActivity {
                 @Override
                 public void onDone(String utteranceId) {
                     handler.post(() -> {
+                        isSpeaking = false;
+                        styleReadAloudButton();
                         if ("anjali-reply".equals(utteranceId) && anjaliOverlay != null
                             && anjaliOverlay.isHandsFreeLoopOn()) {
                             anjaliOverlay.rearmListeningAfterSpeech();
@@ -1275,9 +1353,15 @@ public final class DiscoveryActivity extends AppActivity {
 
     private void speak(String instruction) {
         if (speech.speak(instruction, TextToSpeech.QUEUE_FLUSH, null, "recipe-step") == TextToSpeech.ERROR) {
+            isSpeaking = false;
+            styleReadAloudButton();
             showFeedback(R.string.speech_unavailable);
-        } else if (feedback != null) {
-            feedback.setVisibility(View.GONE);
+        } else {
+            isSpeaking = true;
+            styleReadAloudButton();
+            if (feedback != null) {
+                feedback.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -1597,8 +1681,10 @@ public final class DiscoveryActivity extends AppActivity {
     private void stopSpeech() {
         stopPlayback();
         pendingSpeech = null;
-        if (speechReady) {
+        isSpeaking = false;
+        if (speechReady && speech != null) {
             speech.stop();
         }
+        styleReadAloudButton();
     }
 }

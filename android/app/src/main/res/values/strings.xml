@@ -62,7 +62,7 @@
     <string name="protein_target_35">35g / meal</string>
     <string name="protein_target_45">45g+ / meal</string>
     <string name="language_scroll_hint">Scroll to see more languages</string>
-    <string name="search_hint">Search 89+ verified recipes or ask AI…</string>
+    <string name="search_hint">Search recipes or ask AI</string>
     <string name="search_clear">Clear search</string>
     <string name="search_results_title">Matches for “%1$s”</string>
     <string name="search_empty">No verified recipes matched “%1$s”.</string>
@@ -239,6 +239,9 @@
     <string name="timer_restart">Restart timer</string>
     <string name="timer_reset">Reset timer</string>
     <string name="read_step">Read step aloud</string>
+    <string name="read_aloud_off">Read aloud · Off</string>
+    <string name="read_aloud_on">Read aloud · On</string>
+    <string name="read_aloud_speaking">Speaking… Tap to mute</string>
     <string name="speech_loading">Preparing the device voice…</string>
     <string name="speech_unavailable">An offline English voice is unavailable on this device.</string>
     <string name="cooking_done">Cooking complete</string>
