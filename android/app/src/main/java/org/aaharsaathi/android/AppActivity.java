@@ -17,6 +17,7 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
@@ -27,7 +28,12 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.function.IntConsumer;
 
 abstract class AppActivity extends Activity {
     static final int LABEL = 14;
@@ -389,6 +395,404 @@ abstract class AppActivity extends Activity {
         });
     }
 
+    LinearLayout fullBleedPage() {
+        int extraWidth = Math.max(0, getResources().getConfiguration().screenWidthDp - 640);
+        gutter = dp(20 + extraWidth / 2);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(getColor(R.color.app_surface));
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+        }
+        screen = new ScrollView(this);
+        screen.setFillViewport(true);
+        screen.setVerticalScrollBarEnabled(false);
+        root.addView(screen, new LinearLayout.LayoutParams(MATCH, 0, 1));
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(gutter, dp(16), gutter, dp(28));
+        screen.addView(content);
+        setContentView(root);
+        return content;
+    }
+
+    LinearLayout sectionCard(LinearLayout parent, int title, int hint) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        card.setBackground(shape(R.color.app_panel, 20, R.color.app_divider));
+        LinearLayout.LayoutParams space = new LinearLayout.LayoutParams(MATCH, WRAP);
+        space.topMargin = dp(12);
+        parent.addView(card, space);
+        TextView label = heading(getString(title), 18);
+        label.setTextColor(getColor(R.color.app_ink));
+        card.addView(label);
+        if (hint != 0) {
+            TextView sub = text(getString(hint), 13);
+            sub.setTextColor(getColor(R.color.app_secondary));
+            sub.setPadding(0, dp(2), 0, dp(10));
+            card.addView(sub);
+        }
+        return card;
+    }
+
+    void flowChips(LinearLayout parent, String[] labels, String[] keys, Set<String> selected) {
+        flowChips(parent, labels, keys, selected, false);
+    }
+
+    void flowChips(LinearLayout parent, String[] labels, String[] keys, Set<String> selected, boolean exclude) {
+        FlowLayout flow = new FlowLayout(this, dp(8), dp(8));
+        for (int i = 0; i < keys.length; i++) {
+            final String key = keys[i];
+            final String label = labels[i];
+            Button chip = new Button(this);
+            chip.setAllCaps(false);
+            chip.setLetterSpacing(0);
+            chip.setTextSize(14);
+            chip.setMinimumHeight(dp(48));
+            chip.setMinHeight(dp(48));
+            chip.setMinimumWidth(0);
+            chip.setMinWidth(0);
+            chip.setPadding(dp(16), dp(10), dp(16), dp(10));
+            chip.setStateListAnimator(null);
+            chip.setText(label);
+            applyChipStyle(chip, selected.contains(key), exclude);
+            chip.setOnClickListener(view -> {
+                boolean nowSelected;
+                if (selected.contains(key)) {
+                    selected.remove(key);
+                    nowSelected = false;
+                } else {
+                    selected.add(key);
+                    nowSelected = true;
+                }
+                applyChipStyle(chip, nowSelected, exclude);
+            });
+            flow.addView(chip, new ViewGroup.LayoutParams(WRAP, WRAP));
+        }
+        parent.addView(flow, new LinearLayout.LayoutParams(MATCH, WRAP));
+    }
+
+    void chipGrid2(LinearLayout parent, String[] labels, String[] keys, Set<String> selected) {
+        for (int i = 0; i < keys.length; i += 2) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowSpace = new LinearLayout.LayoutParams(MATCH, WRAP);
+            if (i > 0) {
+                rowSpace.topMargin = dp(8);
+            }
+            parent.addView(row, rowSpace);
+            for (int col = 0; col < 2; col++) {
+                int idx = i + col;
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, WRAP, 1);
+                if (col > 0) {
+                    cell.setMarginStart(dp(8));
+                }
+                if (idx >= keys.length) {
+                    row.addView(new View(this), cell);
+                    continue;
+                }
+                final String key = keys[idx];
+                final String label = labels[idx];
+                Button chip = new Button(this);
+                chip.setAllCaps(false);
+                chip.setLetterSpacing(0);
+                chip.setTextSize(14);
+                chip.setMinimumHeight(dp(48));
+                chip.setMinHeight(dp(48));
+                chip.setPadding(dp(14), dp(10), dp(14), dp(10));
+                chip.setStateListAnimator(null);
+                chip.setText(label);
+                applyChipStyle(chip, selected.contains(key), false);
+                chip.setOnClickListener(view -> {
+                    boolean nowSelected;
+                    if (selected.contains(key)) {
+                        selected.remove(key);
+                        nowSelected = false;
+                    } else {
+                        selected.add(key);
+                        nowSelected = true;
+                    }
+                    applyChipStyle(chip, nowSelected, false);
+                });
+                row.addView(chip, cell);
+            }
+        }
+    }
+
+    private void applyChipStyle(Button chip, boolean selected, boolean exclude) {
+        chip.setSelected(selected);
+        chip.setTypeface(Typeface.DEFAULT, selected ? Typeface.BOLD : Typeface.NORMAL);
+        int fill;
+        int stroke;
+        int textColor;
+        int ripple;
+        int strokeWidth = selected ? 2 : 1;
+        if (!selected) {
+            fill = R.color.app_panel;
+            stroke = R.color.app_outline;
+            textColor = R.color.app_ink;
+            ripple = R.color.app_ripple;
+        } else if (exclude) {
+            fill = R.color.app_warning;
+            stroke = R.color.app_accent;
+            textColor = R.color.app_on_warning;
+            ripple = R.color.app_ripple;
+        } else {
+            fill = R.color.app_primary;
+            stroke = R.color.app_primary;
+            textColor = R.color.app_on_primary;
+            ripple = R.color.app_on_primary_ripple;
+        }
+        chip.setTextColor(getColor(textColor));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColor(fill));
+        bg.setCornerRadius(dp(24));
+        bg.setStroke(dp(strokeWidth), getColor(stroke));
+        chip.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(getColor(ripple)),
+            bg,
+            shape(R.color.app_on_primary, 24, 0)
+        ));
+    }
+
+    void goalCards(LinearLayout parent, String[] labels, String[] descriptions, String[] keys, String[] selectedGoal) {
+        boolean singleColumn = getResources().getConfiguration().screenWidthDp < 340
+            || getResources().getConfiguration().fontScale > 1.3f;
+        int perRow = singleColumn ? 1 : 2;
+        List<LinearLayout> cards = new ArrayList<>();
+        List<TextView> titles = new ArrayList<>();
+        List<TextView> subs = new ArrayList<>();
+        for (int i = 0; i < keys.length; i += perRow) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowSpace = new LinearLayout.LayoutParams(MATCH, WRAP);
+            if (i > 0) {
+                rowSpace.topMargin = dp(8);
+            }
+            parent.addView(row, rowSpace);
+            for (int col = 0; col < perRow; col++) {
+                int idx = i + col;
+                if (idx >= keys.length) {
+                    continue;
+                }
+                boolean spanFull = !singleColumn && col == 0 && idx == keys.length - 1;
+                LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, MATCH, spanFull ? 2 : 1);
+                if (col > 0) {
+                    cell.setMarginStart(dp(8));
+                }
+                final String key = keys[idx];
+                LinearLayout card = new LinearLayout(this);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setMinimumHeight(dp(64));
+                card.setPadding(dp(12), dp(12), dp(12), dp(12));
+                card.setClickable(true);
+                card.setFocusable(true);
+                if (Build.VERSION.SDK_INT >= 28) {
+                    card.setScreenReaderFocusable(true);
+                }
+                card.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                    @Override
+                    public void onInitializeAccessibilityNodeInfo(View view,
+                            android.view.accessibility.AccessibilityNodeInfo info) {
+                        super.onInitializeAccessibilityNodeInfo(view, info);
+                        info.setClassName(Button.class.getName());
+                    }
+                });
+                TextView titleView = heading(labels[idx], 14);
+                TextView subView = text(descriptions[idx], 12);
+                subView.setPadding(0, dp(2), 0, 0);
+                card.addView(titleView);
+                card.addView(subView);
+                row.addView(card, cell);
+                cards.add(card);
+                titles.add(titleView);
+                subs.add(subView);
+                card.setOnClickListener(view -> {
+                    selectedGoal[0] = key;
+                    refreshGoalCards(cards, titles, subs, keys, selectedGoal[0]);
+                });
+            }
+        }
+        refreshGoalCards(cards, titles, subs, keys, selectedGoal[0]);
+    }
+
+    private void refreshGoalCards(List<LinearLayout> cards, List<TextView> titles, List<TextView> subs,
+                                  String[] keys, String activeKey) {
+        for (int i = 0; i < cards.size(); i++) {
+            boolean active = keys[i].equals(activeKey);
+            LinearLayout card = cards.get(i);
+            card.setSelected(active);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(getColor(active ? R.color.app_primary_container : R.color.app_panel));
+            bg.setCornerRadius(dp(16));
+            bg.setStroke(dp(active ? 2 : 1), getColor(active ? R.color.app_primary : R.color.app_divider));
+            card.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(getColor(R.color.app_ripple)),
+                bg,
+                shape(R.color.app_on_primary, 16, 0)
+            ));
+            titles.get(i).setTextColor(getColor(active ? R.color.app_primary : R.color.app_ink));
+            subs.get(i).setTextColor(getColor(active ? R.color.app_ink : R.color.app_secondary));
+        }
+    }
+
+    void tasteSlider(LinearLayout parent, String title, String[] levelNames, int initialValue,
+                     IntConsumer onChange) {
+        int clamped = Math.max(1, Math.min(5, initialValue));
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams headerSpace = new LinearLayout.LayoutParams(MATCH, WRAP);
+        headerSpace.topMargin = dp(4);
+        parent.addView(header, headerSpace);
+
+        TextView label = heading(title, 15);
+        header.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1));
+
+        TextView badge = text(getString(R.string.taste_level_badge, levelNames[clamped - 1], clamped), 12);
+        badge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        badge.setTextColor(getColor(R.color.app_accent));
+        badge.setBackground(shape(R.color.app_clay, 14, 0));
+        badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        header.addView(badge, new LinearLayout.LayoutParams(WRAP, WRAP));
+
+        SeekBar slider = new SeekBar(this);
+        slider.setMax(4);
+        slider.setProgress(clamped - 1);
+        slider.setMinimumHeight(dp(48));
+        slider.setPadding(dp(12), dp(12), dp(12), dp(12));
+        slider.setSplitTrack(false);
+        ColorStateList accent = ColorStateList.valueOf(getColor(R.color.app_accent));
+        slider.setProgressTintList(accent);
+        slider.setThumbTintList(accent);
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(getColor(R.color.app_divider)));
+        slider.setContentDescription(title);
+        LinearLayout.LayoutParams barSpace = new LinearLayout.LayoutParams(MATCH, dp(52));
+        parent.addView(slider, barSpace);
+
+        // Discrete 1..5 tick dots for effortless wet-hand orientation.
+        LinearLayout ticks = new LinearLayout(this);
+        ticks.setOrientation(LinearLayout.HORIZONTAL);
+        ticks.setPadding(dp(12), 0, dp(12), dp(2));
+        ticks.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        TextView[] tickViews = new TextView[5];
+        for (int i = 0; i < 5; i++) {
+            TextView dot = text(String.valueOf(i + 1), 11);
+            dot.setGravity(i == 0 ? Gravity.START : (i == 4 ? Gravity.END : Gravity.CENTER));
+            dot.setTextColor(getColor(i == clamped - 1 ? R.color.app_accent : R.color.app_secondary));
+            dot.setTypeface(Typeface.DEFAULT, i == clamped - 1 ? Typeface.BOLD : Typeface.NORMAL);
+            ticks.addView(dot, new LinearLayout.LayoutParams(0, WRAP, 1));
+            tickViews[i] = dot;
+        }
+        parent.addView(ticks, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                int level = progress + 1;
+                badge.setText(getString(R.string.taste_level_badge, levelNames[progress], level));
+                for (int i = 0; i < tickViews.length; i++) {
+                    tickViews[i].setTextColor(getColor(i == progress ? R.color.app_accent : R.color.app_secondary));
+                    tickViews[i].setTypeface(Typeface.DEFAULT, i == progress ? Typeface.BOLD : Typeface.NORMAL);
+                }
+                onChange.accept(level);
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) { }
+            @Override public void onStopTrackingTouch(SeekBar bar) { }
+        });
+    }
+
+    Button pillButton(String title, boolean primary) {
+        Button button = button(title, primary);
+        button.setMinimumHeight(dp(52));
+        button.setTextSize(15);
+        button.setTypeface(Typeface.DEFAULT, primary ? Typeface.BOLD : Typeface.NORMAL);
+        styleButton(button, primary ? R.color.app_primary : R.color.app_panel,
+            primary ? R.color.app_on_primary : R.color.app_ink,
+            primary ? 0 : R.color.app_outline, 26, primary);
+        return button;
+    }
+
+    static final class FlowLayout extends ViewGroup {
+        private final int horizontalGap;
+        private final int verticalGap;
+
+        FlowLayout(android.content.Context context, int horizontalGap, int verticalGap) {
+            super(context);
+            this.horizontalGap = horizontalGap;
+            this.verticalGap = verticalGap;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxWidth = MeasureSpec.getSize(widthMeasureSpec);
+            int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+            int available = widthMode == MeasureSpec.UNSPECIFIED ? Integer.MAX_VALUE : maxWidth;
+            int x = 0;
+            int y = 0;
+            int rowHeight = 0;
+            int maxLine = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) {
+                    continue;
+                }
+                measureChild(child,
+                    MeasureSpec.makeMeasureSpec(available, widthMode == MeasureSpec.UNSPECIFIED
+                        ? MeasureSpec.UNSPECIFIED : MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + cw > available) {
+                    maxLine = Math.max(maxLine, x - horizontalGap);
+                    x = 0;
+                    y += rowHeight + verticalGap;
+                    rowHeight = 0;
+                }
+                x += cw + horizontalGap;
+                rowHeight = Math.max(rowHeight, ch);
+            }
+            maxLine = Math.max(maxLine, Math.max(0, x - horizontalGap));
+            int totalHeight = y + rowHeight;
+            setMeasuredDimension(
+                widthMode == MeasureSpec.EXACTLY ? maxWidth : resolveSize(maxLine, widthMeasureSpec),
+                resolveSize(totalHeight, heightMeasureSpec)
+            );
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int width = r - l;
+            int x = 0;
+            int y = 0;
+            int rowHeight = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) {
+                    continue;
+                }
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + cw > width) {
+                    x = 0;
+                    y += rowHeight + verticalGap;
+                    rowHeight = 0;
+                }
+                child.layout(x, y, x + cw, y + ch);
+                x += cw + horizontalGap;
+                rowHeight = Math.max(rowHeight, ch);
+            }
+        }
+    }
+
     int apiError(Exception error) {
         if (error instanceof ApiClient.HttpError http) {
             return switch (http.status) {
@@ -401,6 +805,15 @@ abstract class AppActivity extends Activity {
             };
         }
         return R.string.api_unavailable;
+    }
+
+    String apiErrorMessage(Exception error) {
+        if (error instanceof ApiClient.HttpError http
+                && (http.status == 400 || http.status == 403)
+                && !http.detail.isEmpty()) {
+            return http.detail;
+        }
+        return getString(apiError(error));
     }
 
     void actionPair(LinearLayout parent, Button first, Button second) {
@@ -439,7 +852,7 @@ abstract class AppActivity extends Activity {
         button.setStateListAnimator(null);
     }
 
-    private GradientDrawable shape(int fill, int radius, int stroke) {
+    GradientDrawable shape(int fill, int radius, int stroke) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(getColor(fill));
         shape.setCornerRadius(dp(radius));
@@ -449,7 +862,7 @@ abstract class AppActivity extends Activity {
         return shape;
     }
 
-    private Drawable icon(int icon, int color) {
+    Drawable icon(int icon, int color) {
         Drawable drawable = getDrawable(icon).mutate();
         drawable.setTint(getColor(color));
         return drawable;
