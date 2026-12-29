@@ -120,6 +120,7 @@
     <string name="anjali_vad_speaking">Listening… (auto-sends when you pause)</string>
     <string name="anjali_vad_timeout">Didn’t catch that — tap mic to try again.</string>
     <string name="anjali_speaking_status">Anjali is speaking…</string>
+    <string name="anjali_done_status">Done</string>
     <string name="wake_word_on">●  Listening for “Hey Anjali”</string>
     <string name="wake_word_off">Wake word · Off</string>
     <string name="wake_word_enable_mic">Enable mic for wake word</string>

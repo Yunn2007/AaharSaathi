@@ -1871,7 +1871,7 @@ public final class DiscoveryActivity extends AppActivity {
             if (isSpeaking) {
                 anjaliOverlay.showSpeakingOrReply(transcript, reply);
             } else {
-                anjaliOverlay.showReply(transcript, reply);
+                anjaliOverlay.showReply(transcript, reply, getString(R.string.anjali_done_status));
                 // No active audio playback -> auto-dismiss smoothly after 1000ms.
                 anjaliOverlay.dismissAfterDelay(1_000L);
             }

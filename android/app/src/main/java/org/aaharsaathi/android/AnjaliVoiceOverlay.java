@@ -590,6 +590,11 @@ final class AnjaliVoiceOverlay extends FrameLayout {
     }
 
     void showReply(String transcript, String reply) {
+        showReply(transcript, reply, context.getString(
+            mode == Mode.DISCOVERY ? R.string.anjali_discover_hint : R.string.anjali_idle_hint));
+    }
+
+    void showReply(String transcript, String reply, String status) {
         transcriptBox.setVisibility(View.VISIBLE);
         if (transcript != null && !transcript.isEmpty()) {
             transcriptText.setVisibility(View.VISIBLE);
@@ -599,8 +604,7 @@ final class AnjaliVoiceOverlay extends FrameLayout {
         }
         replyText.setText(reply);
         replyText.setTextColor(context.getColor(R.color.app_ink));
-        setState(State.REPLIED, context.getString(
-            mode == Mode.DISCOVERY ? R.string.anjali_discover_hint : R.string.anjali_idle_hint));
+        setState(State.REPLIED, status);
     }
 
     void showError(String message) {
