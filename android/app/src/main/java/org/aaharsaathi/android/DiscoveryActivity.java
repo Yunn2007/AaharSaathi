@@ -1,11 +1,19 @@
 package org.aaharsaathi.android;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
@@ -18,11 +26,15 @@ import android.speech.tts.TextToSpeech;
 import android.speech.tts.Voice;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.util.Base64;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Gravity;
+import android.view.Window;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,6 +43,7 @@ import android.window.OnBackInvokedDispatcher;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.util.Locale;
 import java.util.Set;
 
@@ -48,6 +61,8 @@ public final class DiscoveryActivity extends AppActivity {
     private static final int PICK_PHOTO = 2;
     private static final int RECORD_AUDIO = 3;
     private static final int PICK_AUDIO = 4;
+    private static final int REQ_RECORD_AUDIO_PERM = 101;
+    private static final int PICK_ANJALI_AUDIO = 102;
 
     private enum Page { INPUT, RESULTS, RECIPE, COOKING, FINISHED }
 
@@ -86,6 +101,8 @@ public final class DiscoveryActivity extends AppActivity {
     private TextToSpeech speech;
     private boolean speechReady;
     private String pendingSpeech;
+    private AnjaliVoiceOverlay anjaliOverlay;
+    private File lastTtsReplyFile;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -198,6 +215,9 @@ public final class DiscoveryActivity extends AppActivity {
     protected void onPause() {
         captureDraft();
         stopSpeech();
+        if (anjaliOverlay != null) {
+            anjaliOverlay.releaseRecorder();
+        }
         handler.removeCallbacks(timerTick);
         super.onPause();
     }
@@ -205,6 +225,12 @@ public final class DiscoveryActivity extends AppActivity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (anjaliOverlay != null) {
+            anjaliOverlay.releaseRecorder();
+            anjaliOverlay.deleteTempFile();
+            anjaliOverlay = null;
+        }
+        deleteTtsReplyFile();
         stopPlayback();
         if (isFinishing()) {
             CookingBundle.discard(downloadedAudio);
@@ -225,6 +251,10 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private void goBack() {
+        if (anjaliOverlay != null) {
+            anjaliOverlay.dismiss();
+            return;
+        }
         switch (currentPage) {
             case INPUT, FINISHED -> finish();
             case RESULTS -> render(Page.INPUT);
@@ -442,16 +472,63 @@ public final class DiscoveryActivity extends AppActivity {
     }
 
     private void chooseVoiceNote() {
-        new AlertDialog.Builder(this)
-            .setTitle(R.string.voice_note)
-            .setPositiveButton(R.string.record_voice_note, (dialog, which) -> {
-                Intent record = new Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION);
-                if (!launch(record, RECORD_AUDIO, R.string.recorder_unavailable)) {
-                    pickFile("audio/*", PICK_AUDIO);
-                }
-            })
-            .setNegativeButton(R.string.attach_voice_note, (dialog, which) -> pickFile("audio/*", PICK_AUDIO))
-            .show();
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setPadding(dp(20), dp(18), dp(20), dp(20));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(getColor(R.color.app_panel));
+        float r = dp(24);
+        bg.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        bg.setStroke(dp(1), getColor(R.color.app_primary));
+        sheet.setBackground(bg);
+
+        sheet.addView(heading(getString(R.string.voice_note), 20));
+        TextView hint = text(getString(R.string.voice_sheet_hint), 13);
+        hint.setTextColor(getColor(R.color.app_secondary));
+        hint.setPadding(0, dp(2), 0, dp(14));
+        sheet.addView(hint);
+
+        Button recordBtn = pillButton(getString(R.string.record_voice_note), true);
+        recordBtn.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            icon(R.drawable.ic_mic, R.color.app_on_primary), null, null, null);
+        recordBtn.setCompoundDrawablePadding(dp(8));
+        recordBtn.setGravity(Gravity.CENTER);
+        recordBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            Intent record = new Intent(MediaStore.Audio.Media.RECORD_SOUND_ACTION);
+            if (!launch(record, RECORD_AUDIO, R.string.recorder_unavailable)) {
+                pickFile("audio/*", PICK_AUDIO);
+            }
+        });
+        sheet.addView(recordBtn, new LinearLayout.LayoutParams(-1, -2));
+
+        Button pickBtn = pillButton(getString(R.string.attach_voice_note), false);
+        pickBtn.setOnClickListener(v -> {
+            dialog.dismiss();
+            pickFile("audio/*", PICK_AUDIO);
+        });
+        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(-1, -2);
+        pickLp.topMargin = dp(10);
+        sheet.addView(pickBtn, pickLp);
+
+        Button cancelBtn = button(getString(android.R.string.cancel), false);
+        cancelBtn.setMinimumHeight(dp(48));
+        cancelBtn.setOnClickListener(v -> dialog.dismiss());
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(-1, -2);
+        cancelLp.topMargin = dp(10);
+        sheet.addView(cancelBtn, cancelLp);
+
+        dialog.setContentView(sheet);
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setDimAmount(0.47f);
+            window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            window.setGravity(Gravity.BOTTOM);
+        }
+        dialog.show();
     }
 
     private void pickFile(String mime, int request) {
@@ -484,6 +561,13 @@ public final class DiscoveryActivity extends AppActivity {
         Bitmap photo = thumbnail instanceof Bitmap bitmap ? bitmap : null;
         if (uri == null && photo == null) {
             showFeedback(R.string.attachment_failed);
+            return;
+        }
+        if (request == PICK_ANJALI_AUDIO && uri != null) {
+            if (anjaliOverlay != null) {
+                anjaliOverlay.setThinking(getString(R.string.audio_selected));
+            }
+            sendPickedAudioUri(uri);
             return;
         }
         attachmentUri = uri;
@@ -914,6 +998,27 @@ public final class DiscoveryActivity extends AppActivity {
         Button read = addButton(content, R.string.read_step);
         leadingIcon(read, R.drawable.ic_speaker);
         read.setOnClickListener(view -> readAloud(step.instruction()));
+
+        Button heyAnjali = pillButton(getString(R.string.hey_anjali), false);
+        heyAnjali.setMinimumHeight(dp(52));
+        heyAnjali.setTextColor(getColor(R.color.app_primary));
+        GradientDrawable anjaliBg = new GradientDrawable();
+        anjaliBg.setColor(getColor(R.color.app_primary_container));
+        anjaliBg.setCornerRadius(dp(26));
+        anjaliBg.setStroke(dp(2), getColor(R.color.app_primary));
+        heyAnjali.setBackground(new RippleDrawable(
+            ColorStateList.valueOf(getColor(R.color.app_ripple)),
+            anjaliBg,
+            shape(R.color.app_on_primary, 26, 0)
+        ));
+        android.graphics.drawable.Drawable micDrawable = icon(R.drawable.ic_mic, R.color.app_accent);
+        heyAnjali.setCompoundDrawablesRelativeWithIntrinsicBounds(micDrawable, null, null, null);
+        heyAnjali.setCompoundDrawablePadding(dp(10));
+        heyAnjali.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams anjaliSpace = new LinearLayout.LayoutParams(-1, -2);
+        anjaliSpace.topMargin = dp(10);
+        content.addView(heyAnjali, anjaliSpace);
+        heyAnjali.setOnClickListener(view -> openAnjaliOverlay());
         if (cookingNotice != 0) {
             TextView notice = text(getString(cookingNotice), LABEL);
             notice.setPadding(0, dp(8), 0, dp(4));
@@ -1120,6 +1225,288 @@ public final class DiscoveryActivity extends AppActivity {
         if (feedback != null) {
             feedback.setText(message);
             feedback.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void openAnjaliOverlay() {
+        if (anjaliOverlay != null) {
+            return;
+        }
+        stopSpeech();
+        PreviewCatalog.Recipe current = recipe();
+        ViewGroup host = findViewById(android.R.id.content);
+        if (host == null) {
+            return;
+        }
+        anjaliOverlay = new AnjaliVoiceOverlay(this, stepIndex + 1, current.steps().length,
+            new AnjaliVoiceOverlay.Listener() {
+                @Override
+                public void onSubmitAudio(File audioFile) {
+                    sendVoiceCommandAudio(audioFile, "audio/mp4", audioFile.getName());
+                }
+
+                @Override
+                public void onQuickCommand(String commandText) {
+                    handleQuickCommand(commandText);
+                }
+
+                @Override
+                public void onRequestMicPermission() {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) {
+                        if (anjaliOverlay != null) {
+                            anjaliOverlay.startRecording();
+                        }
+                    } else {
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO_PERM);
+                    }
+                }
+
+                @Override
+                public void onPickAudioFile() {
+                    pickFile("audio/*", PICK_ANJALI_AUDIO);
+                }
+
+                @Override
+                public void onDismiss() {
+                    anjaliOverlay = null;
+                }
+            });
+        host.addView(anjaliOverlay, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        anjaliOverlay.setAlpha(0f);
+        anjaliOverlay.animate().alpha(1f).setDuration(160).start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_RECORD_AUDIO_PERM && anjaliOverlay != null) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                anjaliOverlay.startRecording();
+            } else {
+                anjaliOverlay.showError(getString(R.string.anjali_mic_denied));
+            }
+        }
+    }
+
+    private void sendPickedAudioUri(Uri uri) {
+        long recipeId = liveDetail != null ? liveDetail.optLong("id", 0) : 0;
+        if (recipeId <= 0) {
+            if (anjaliOverlay != null) {
+                anjaliOverlay.showError(getString(R.string.recipe_unavailable));
+            }
+            return;
+        }
+        String language = Preferences.load(store).language;
+        int currentStepNum = stepIndex + 1;
+        ApiClient.WORKER.execute(() -> {
+            try (var in = getContentResolver().openInputStream(uri);
+                 var out = new java.io.ByteArrayOutputStream()) {
+                if (in == null) {
+                    throw new java.io.IOException("Could not open audio file.");
+                }
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    if (out.size() > 4_000_000) {
+                        throw new java.io.IOException("Audio file is too large (max 4 MB).");
+                    }
+                }
+                String mime = getContentResolver().getType(uri);
+                if (mime == null || mime.isEmpty()) mime = "audio/wav";
+                ApiClient.Upload upload = new ApiClient.Upload("audio", "voice_clip", mime, out.toByteArray());
+                String userId = Preferences.sync(api, store);
+                JSONObject res = api.voiceCommand(recipeId, currentStepNum, userId, language, upload, null);
+                runOnUiThread(() -> applyVoiceResponse(res));
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (anjaliOverlay != null && !isDestroyed()) {
+                        anjaliOverlay.showError(apiErrorMessage(error));
+                    }
+                });
+            }
+        });
+    }
+
+    private void sendVoiceCommandAudio(File file, String mime, String filename) {
+        long recipeId = liveDetail != null ? liveDetail.optLong("id", 0) : 0;
+        if (recipeId <= 0) {
+            if (anjaliOverlay != null) {
+                anjaliOverlay.showError(getString(R.string.recipe_unavailable));
+            }
+            return;
+        }
+        String language = Preferences.load(store).language;
+        int currentStepNum = stepIndex + 1;
+        ApiClient.WORKER.execute(() -> {
+            try {
+                byte[] bytes = AnjaliVoiceOverlay.readBytes(file);
+                ApiClient.Upload upload = new ApiClient.Upload("audio", filename, mime, bytes);
+                String userId = Preferences.sync(api, store);
+                JSONObject res = api.voiceCommand(recipeId, currentStepNum, userId, language, upload, null);
+                runOnUiThread(() -> applyVoiceResponse(res));
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (anjaliOverlay != null && !isDestroyed()) {
+                        anjaliOverlay.showError(apiErrorMessage(error));
+                    }
+                });
+            }
+        });
+    }
+
+    private void handleQuickCommand(String commandText) {
+        if (anjaliOverlay != null) {
+            anjaliOverlay.setThinking(commandText);
+        }
+        long recipeId = liveDetail != null ? liveDetail.optLong("id", 0) : 0;
+        String language = Preferences.load(store).language;
+        int currentStepNum = stepIndex + 1;
+        if (recipeId <= 0) {
+            applyLocalQuickCommand(commandText);
+            return;
+        }
+        ApiClient.WORKER.execute(() -> {
+            try {
+                String userId = Preferences.sync(api, store);
+                JSONObject res = api.voiceCommand(recipeId, currentStepNum, userId, language, null, commandText);
+                runOnUiThread(() -> applyVoiceResponse(res));
+            } catch (ApiClient.HttpError http) {
+                // Live backend currently requires multipart audio upload (HTTP 422 when text-only).
+                runOnUiThread(() -> {
+                    if (http.status == 422 || http.status == 400) {
+                        applyLocalQuickCommand(commandText);
+                    } else if (anjaliOverlay != null && !isDestroyed()) {
+                        anjaliOverlay.showError(apiErrorMessage(http));
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> applyLocalQuickCommand(commandText));
+            }
+        });
+    }
+
+    private void applyLocalQuickCommand(String commandText) {
+        String lower = commandText.toLowerCase(Locale.ROOT);
+        if (lower.contains("next")) {
+            executeVoiceAction("next_step", 0, commandText, getString(R.string.anjali_reply_next), null);
+        } else if (lower.contains("repeat")) {
+            executeVoiceAction("repeat_step", 0, commandText, getString(R.string.anjali_reply_repeat), null);
+        } else if (lower.contains("timer")) {
+            executeVoiceAction("set_timer", 120, commandText,
+                getString(R.string.anjali_reply_timer, "2:00"), null);
+        }
+    }
+
+    private void applyVoiceResponse(JSONObject res) {
+        if (isDestroyed()) {
+            return;
+        }
+        String intent = res.optString("intent", "cooking_qa");
+        String transcript = res.optString("transcript", "");
+        int timerSeconds = res.isNull("timer_seconds") ? 0 : res.optInt("timer_seconds", 0);
+        String answerText = res.isNull("answer_text") ? "" : res.optString("answer_text", "");
+        String audioBase64 = res.isNull("audio_base64") ? null : res.optString("audio_base64", null);
+        executeVoiceAction(intent, timerSeconds, transcript, answerText, audioBase64);
+    }
+
+    private void executeVoiceAction(String intent, int timerSeconds, String transcript,
+                                    String answerText, String audioBase64) {
+        PreviewCatalog.Recipe current = recipe();
+        String reply = answerText == null ? "" : answerText;
+        switch (intent) {
+            case "next_step" -> {
+                if (stepIndex < current.steps().length - 1) {
+                    stepIndex++;
+                    dismissAnjaliOverlay();
+                    render(Page.COOKING, 1);
+                }
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_next);
+            }
+            case "prev_step", "previous_step" -> {
+                if (stepIndex > 0) {
+                    stepIndex--;
+                    dismissAnjaliOverlay();
+                    render(Page.COOKING, -1);
+                }
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_prev);
+            }
+            case "repeat_step" -> {
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_repeat);
+                readAloud(current.steps()[stepIndex].instruction());
+            }
+            case "set_timer" -> {
+                int secs = timerSeconds > 0 ? timerSeconds : 120;
+                if (deadlines != null && stepIndex < deadlines.length) {
+                    deadlines[stepIndex] = SystemClock.elapsedRealtime() + secs * 1000L;
+                    updateTimer();
+                }
+                String formatted = getString(R.string.timer_time, secs / 60, secs % 60);
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_timer, formatted);
+            }
+            case "cancel_timer" -> {
+                if (deadlines != null && stepIndex < deadlines.length) {
+                    deadlines[stepIndex] = 0;
+                    updateTimer();
+                }
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_timer_cancel);
+            }
+            case "pause" -> {
+                long now = SystemClock.elapsedRealtime();
+                if (deadlines != null && stepIndex < deadlines.length && deadlines[stepIndex] > now) {
+                    deadlines[stepIndex] = now - deadlines[stepIndex];
+                    updateTimer();
+                }
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_pause);
+            }
+            case "resume" -> {
+                if (deadlines != null && stepIndex < deadlines.length && deadlines[stepIndex] < 0) {
+                    deadlines[stepIndex] = SystemClock.elapsedRealtime() - deadlines[stepIndex];
+                    updateTimer();
+                }
+                if (reply.isEmpty()) reply = getString(R.string.anjali_reply_resume);
+            }
+            default -> {
+                if (audioBase64 != null && !audioBase64.isEmpty()) {
+                    playBase64Audio(audioBase64);
+                } else if (!reply.isEmpty()) {
+                    readAloud(reply);
+                }
+            }
+        }
+        if (anjaliOverlay != null) {
+            anjaliOverlay.showReply(transcript, reply);
+        }
+    }
+
+    private void playBase64Audio(String base64) {
+        try {
+            deleteTtsReplyFile();
+            byte[] decoded = Base64.decode(base64, Base64.DEFAULT);
+            lastTtsReplyFile = new File(getCacheDir(), "anjali_reply.mp3");
+            try (FileOutputStream out = new FileOutputStream(lastTtsReplyFile)) {
+                out.write(decoded);
+            }
+            playDownloaded(lastTtsReplyFile.getAbsolutePath());
+        } catch (Exception ignored) {
+            // Fall back silently if audio decoding fails.
+        }
+    }
+
+    private void dismissAnjaliOverlay() {
+        if (anjaliOverlay != null) {
+            AnjaliVoiceOverlay overlay = anjaliOverlay;
+            anjaliOverlay = null;
+            overlay.dismiss();
+        }
+    }
+
+    private void deleteTtsReplyFile() {
+        if (lastTtsReplyFile != null && lastTtsReplyFile.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            lastTtsReplyFile.delete();
         }
     }
 

@@ -597,14 +597,13 @@ public final class MainActivity extends AppActivity {
         homeSearchInput = searchInput;
 
         ImageButton clearBtn = new ImageButton(this);
-        clearBtn.setImageDrawable(getDrawable(android.R.drawable.ic_menu_close_clear_cancel).mutate());
-        clearBtn.getDrawable().setTint(getColor(R.color.app_secondary));
+        clearBtn.setImageDrawable(icon(R.drawable.ic_close, R.color.app_secondary));
         clearBtn.setContentDescription(getString(R.string.search_clear));
         clearBtn.setVisibility(View.GONE);
         clearBtn.setBackground(new RippleDrawable(
-            ColorStateList.valueOf(getColor(R.color.app_ripple)), null, shape(R.color.app_on_primary, 20, 0)
+            ColorStateList.valueOf(getColor(R.color.app_ripple)), null, shape(R.color.app_on_primary, 24, 0)
         ));
-        searchBar.addView(clearBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        searchBar.addView(clearBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
         content.addView(searchBar, new LinearLayout.LayoutParams(-1, -2));
         spotlightTargets[0] = searchBar;
 
@@ -1164,6 +1163,13 @@ public final class MainActivity extends AppActivity {
         container.addView(body, bLp);
         showSkeletons(body);
 
+        // Always render the Ask AI footer as its own sibling slot so it is guaranteed visible
+        // for BOTH 0 matches AND >= 1 verified/fuzzy catalog matches.
+        LinearLayout askAiSlot = new LinearLayout(this);
+        askAiSlot.setOrientation(LinearLayout.VERTICAL);
+        container.addView(askAiSlot, new LinearLayout.LayoutParams(-1, -2));
+        addAskAiCard(askAiSlot, container, query, preferences);
+
         ScrollView origin = screen;
         ApiClient.WORKER.execute(() -> {
             List<JSONObject> results = new ArrayList<>();
@@ -1180,6 +1186,7 @@ public final class MainActivity extends AppActivity {
             Exception err = failure;
             runOnUiThread(() -> {
                 if (isDestroyed() || screen != origin) return;
+                clearAnimationsRecursive(body);
                 body.removeAllViews();
                 if (err != null) {
                     TextView errText = text(apiErrorMessage(err), LABEL);
@@ -1193,9 +1200,18 @@ public final class MainActivity extends AppActivity {
                 } else {
                     renderRecipeGrid(body, results);
                 }
-                addAskAiCard(body, container, query, preferences);
+                container.requestLayout();
             });
         });
+    }
+
+    private void clearAnimationsRecursive(View view) {
+        view.clearAnimation();
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearAnimationsRecursive(group.getChildAt(i));
+            }
+        }
     }
 
     private void addAskAiCard(LinearLayout parent, LinearLayout searchContainer, String query, Preferences preferences) {
