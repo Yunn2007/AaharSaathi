@@ -205,7 +205,8 @@ async def cook_prefetch_route(body: PrefetchRequest) -> dict[str, Any]:
 
 @router.post("/api/v1/cook/voice-command")
 async def cook_voice_command_route(
-    audio: UploadFile = File(...),
+    audio: UploadFile | None = File(default=None),
+    text: str | None = Form(default=None),
     recipe_id: int = Form(..., ge=1),
     current_step: int = Form(..., ge=1),
     lang: str = Form(default="hi"),
@@ -214,9 +215,9 @@ async def cook_voice_command_route(
     """Hands-free 'Hey Anjali' voice command endpoint.
 
     Pipeline:
-      1. Validate clipped audio upload (<= 4 MB, supported MIME).
+      1. Validate either audio upload (<= 4 MB, supported MIME) or non-empty text.
       2. Fetch recipe + enforce Stage 1 dietary safety gate when user_id is set.
-      3. Transcribe speech via Saaras STT.
+      3. Transcribe speech via Saaras STT (skipped when `text` is supplied directly).
       4. Route intent via Sarvam Prism (falls back cleanly to deterministic
          classifier if `route_prism` is still stubbed).
       5. Path 1 -> instant local nav/timer action.
@@ -229,7 +230,19 @@ async def cook_voice_command_route(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     sarvam_lang = to_sarvam_bcp47(canon_lang)
 
-    audio_bytes, audio_mime, audio_filename = await _read_voice_clip(audio)
+    cleaned_text = (text or "").strip()
+    if audio is None and not cleaned_text:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either an audio clip or text command.",
+        )
+
+    audio_bytes: bytes | None = None
+    audio_mime = "audio/wav"
+    audio_filename = "voice_command.wav"
+    if audio is not None:
+        audio_bytes, audio_mime, audio_filename = await _read_voice_clip(audio)
+
     recipe = _fetch_recipe_or_404(recipe_id)
 
     steps = list(recipe.get("steps_json") or [])
@@ -246,18 +259,22 @@ async def cook_voice_command_route(
         hard_diet, excluded_allergens, _ = fetch_user_safety_profile(user_id)
 
         async with SarvamClient() as client:
-            stt_res = await client.stt_saaras(
-                audio_bytes,
-                filename=audio_filename,
-                content_type=audio_mime,
-                mode="translate",
-            )
-            transcript = str(stt_res.get("transcript", "")).strip()
-            if not transcript:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Could not transcribe any speech from the audio clip.",
+            if cleaned_text and audio_bytes is None:
+                transcript = cleaned_text
+            else:
+                assert audio_bytes is not None
+                stt_res = await client.stt_saaras(
+                    audio_bytes,
+                    filename=audio_filename,
+                    content_type=audio_mime,
+                    mode="translate",
                 )
+                transcript = str(stt_res.get("transcript", "")).strip()
+                if not transcript:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Could not transcribe any speech from the audio clip.",
+                    )
 
             router_used = "sarvam_prism"
             timer_seconds: int | None = None
